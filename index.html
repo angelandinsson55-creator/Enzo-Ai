@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/; worker-src blob: https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://enzo-ai.angelandinsson55.workers.dev; base-uri 'none'; form-action 'none'">
   <title>Enzo AI</title>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -574,9 +575,13 @@
     logoutButton.addEventListener("click", async () => {
       try {
         await apiRequest({ action: "logout" }, true);
-      } catch {}
+      } catch {
+        alert("Servern kunde inte nås. Sessionen kan finnas kvar på servern.");
+      }
 
-      showLogin();
+      sessionStorage.removeItem("enzo_session");
+      // Laddar om sidan så att chatten och dokumentet försvinner ur minnet
+      location.reload();
     });
 
     function addMessage(text, sender) {
@@ -646,7 +651,8 @@
         const buffer = await file.arrayBuffer();
 
         const pdf = await pdfjsLib.getDocument({
-          data: new Uint8Array(buffer)
+          data: new Uint8Array(buffer),
+          isEvalSupported: false // skydd mot CVE-2024-4367
         }).promise;
 
         const pages = [];
