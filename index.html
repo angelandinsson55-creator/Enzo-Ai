@@ -91,17 +91,42 @@
       color: #101512;
     }
 
+    .file-area {
+      margin-top: 15px;
+      padding: 12px;
+      background: #1b241e;
+      border: 1px solid #344237;
+      border-radius: 12px;
+    }
+
+    .file-label {
+      display: inline-block;
+      color: #c4d8c7;
+      cursor: pointer;
+      font-size: 14px;
+    }
+
+    .file-label:hover { color: white; }
+
+    #fileInput { display: none; }
+
+    #fileList {
+      margin-top: 10px;
+      color: #9aa79d;
+      font-size: 13px;
+    }
+
     .input-area {
       display: flex;
       gap: 10px;
-      margin-top: auto;
+      margin-top: 10px;
       padding: 10px;
       background: #1b241e;
       border: 1px solid #344237;
       border-radius: 16px;
     }
 
-    input {
+    input[type="text"] {
       flex: 1;
       min-width: 0;
       border: none;
@@ -151,6 +176,20 @@
 
     <section class="messages" id="messages"></section>
 
+    <div class="file-area">
+      <label class="file-label" for="fileInput">
+        + Lägg till textfil (.txt)
+      </label>
+      <input
+        id="fileInput"
+        type="file"
+        accept=".txt,text/plain"
+        multiple
+        onchange="handleFiles()"
+      >
+      <div id="fileList">Inga filer valda.</div>
+    </div>
+
     <div class="input-area">
       <input
         id="messageInput"
@@ -166,6 +205,43 @@
 
   <script>
     const conversation = [];
+    let selectedFiles = [];
+
+    async function handleFiles() {
+      const input = document.getElementById("fileInput");
+      const fileList = document.getElementById("fileList");
+
+      selectedFiles = [];
+      fileList.textContent = "Läser filer...";
+
+      try {
+        for (const file of input.files) {
+          if (!file.name.toLowerCase().endsWith(".txt")) {
+            throw new Error("Endast .txt-filer stöds just nu.");
+          }
+
+          if (file.size > 500000) {
+            throw new Error(file.name + " är för stor. Max 500 KB.");
+          }
+
+          const content = await file.text();
+
+          selectedFiles.push({
+            name: file.name,
+            content: content
+          });
+        }
+
+        fileList.textContent = selectedFiles.length
+          ? selectedFiles.map(file => "📄 " + file.name).join(" · ")
+          : "Inga filer valda.";
+
+      } catch (error) {
+        selectedFiles = [];
+        input.value = "";
+        fileList.textContent = "Fel: " + error.message;
+      }
+    }
 
     async function sendMessage() {
       const input = document.getElementById("messageInput");
@@ -175,21 +251,37 @@
 
       const text = input.value.trim();
 
-      if (!text || button.disabled) return;
+      if ((!text && selectedFiles.length === 0) || button.disabled) return;
 
       welcome.style.display = "none";
 
+      const displayText = text || "Jag har bifogat en fil.";
+
       const userMessage = document.createElement("div");
       userMessage.className = "message user";
-      userMessage.textContent = text;
+      userMessage.textContent = displayText;
+
+      if (selectedFiles.length) {
+        userMessage.textContent += "\n📎 " +
+          selectedFiles.map(file => file.name).join(", ");
+      }
+
       messages.appendChild(userMessage);
+
+      const fileContents = selectedFiles.map(file =>
+        "\n\n--- FIL: " + file.name + " ---\n" + file.content
+      ).join("");
 
       conversation.push({
         role: "user",
-        content: text
+        content: displayText + fileContents
       });
 
       input.value = "";
+      document.getElementById("fileInput").value = "";
+      selectedFiles = [];
+      document.getElementById("fileList").textContent = "Inga filer valda.";
+
       button.disabled = true;
 
       const reply = document.createElement("div");
@@ -232,8 +324,6 @@
 
       } catch (error) {
         reply.textContent = "Fel: " + error.message;
-
-        // Ta bort det obesvarade meddelandet ur historiken.
         conversation.pop();
       }
 
