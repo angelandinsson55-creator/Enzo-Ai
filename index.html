@@ -6,6 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Enzo AI</title>
 
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+
   <style>
     * { box-sizing: border-box; }
 
@@ -178,15 +180,17 @@
 
     <div class="file-area">
       <label class="file-label" for="fileInput">
-        + Lägg till textfil (.txt)
+        + Lägg till fil (.txt eller .pdf)
       </label>
+
       <input
         id="fileInput"
         type="file"
-        accept=".txt,text/plain"
+        accept=".txt,.pdf,text/plain,application/pdf"
         multiple
         onchange="handleFiles()"
       >
+
       <div id="fileList">Inga filer valda.</div>
     </div>
 
@@ -207,6 +211,48 @@
     const conversation = [];
     let selectedFiles = [];
 
+    if (window.pdfjsLib) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    }
+
+    async function readPdf(file) {
+      if (!window.pdfjsLib) {
+        throw new Error("PDF-läsaren kunde inte laddas.");
+      }
+
+      const buffer = await file.arrayBuffer();
+
+      const pdf = await pdfjsLib.getDocument({
+        data: new Uint8Array(buffer)
+      }).promise;
+
+      if (pdf.numPages > 30) {
+        throw new Error(file.name + " har fler än 30 sidor.");
+      }
+
+      let fullText = "";
+
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        const page = await pdf.getPage(pageNumber);
+        const textContent = await page.getTextContent();
+
+        const pageText = textContent.items
+          .map(item => item.str)
+          .join(" ");
+
+        fullText += "\n\nSida " + pageNumber + ":\n" + pageText;
+      }
+
+      if (!fullText.trim()) {
+        throw new Error(
+          file.name + " verkar sakna läsbar text. Skannade PDF-filer stöds inte ännu."
+        );
+      }
+
+      return fullText;
+    }
+
     async function handleFiles() {
       const input = document.getElementById("fileInput");
       const fileList = document.getElementById("fileList");
@@ -216,15 +262,27 @@
 
       try {
         for (const file of input.files) {
-          if (!file.name.toLowerCase().endsWith(".txt")) {
-            throw new Error("Endast .txt-filer stöds just nu.");
+          const name = file.name.toLowerCase();
+
+          if (!name.endsWith(".txt") && !name.endsWith(".pdf")) {
+            throw new Error("Endast TXT- och PDF-filer stöds.");
           }
 
-          if (file.size > 500000) {
-            throw new Error(file.name + " är för stor. Max 500 KB.");
+          if (file.size > 10000000) {
+            throw new Error(file.name + " är för stor. Max 10 MB.");
           }
 
-          const content = await file.text();
+          let content;
+
+          if (name.endsWith(".pdf")) {
+            content = await readPdf(file);
+          } else {
+            if (file.size > 500000) {
+              throw new Error(file.name + " är för stor. Max 500 KB.");
+            }
+
+            content = await file.text();
+          }
 
           selectedFiles.push({
             name: file.name,
