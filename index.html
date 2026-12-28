@@ -93,6 +93,7 @@
       background: #202b23;
       line-height: 1.5;
       overflow-wrap: anywhere;
+      white-space: pre-wrap;
     }
 
     .message.user {
@@ -229,15 +230,20 @@
         const data = await response.json();
 
         if (!response.ok) {
-          throw new Error(data.error || "Serverfel");
+          throw new Error(
+            data.error || "Serverfel: " + response.status
+          );
+        }
+
+        if (data.status === "error") {
+          throw new Error(data.error || "AI-fel");
         }
 
         reply.textContent =
-          data.message || "Enzo kunde inte svara.";
+          data.message || "Enzo kunde inte skapa ett svar.";
 
       } catch (error) {
-        reply.textContent =
-          "Kunde inte nå Enzos backend. Kontrollera anslutningen.";
+        reply.textContent = "Fel: " + error.message;
       }
 
       button.disabled = false;
