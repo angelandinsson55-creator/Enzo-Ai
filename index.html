@@ -183,7 +183,10 @@
     }
 
     #fileInput {
-      display: none;
+      display: block;
+      max-width: 100%;
+      color: #b8cbbb;
+      font-size: 13px;
     }
 
     .file-label {
@@ -292,7 +295,7 @@
 
         <div class="composer-actions">
           <div>
-            <label class="file-label" for="fileInput">
+            <label for="fileInput" class="muted">
               Lägg till PDF eller TXT
             </label>
             <input
@@ -334,6 +337,8 @@
     let registering = false;
     let documentText = "";
     let documentName = "";
+    let readingFile = false;
+    let sending = false;
 
     if (window.pdfjsLib) {
       pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -525,9 +530,8 @@
     async function readFile(file) {
       documentText = "";
       documentName = "";
-      fileStatus.textContent = "";
-
-      if (!file) return;
+      if (!file) throw new Error("Ingen fil valdes.");
+      fileStatus.textContent = "Läser: " + file.name + "...";
 
       if (file.size > 5 * 1024 * 1024) {
         throw new Error("Filen får inte vara större än 5 MB.");
@@ -563,6 +567,7 @@
         throw new Error("Välj en PDF- eller TXT-fil.");
       }
 
+      if (!text.trim()) throw new Error("Ingen läsbar text hittades i filen.");
       documentText = text.slice(0, 20000);
       documentName = file.name;
       fileStatus.textContent =
@@ -570,19 +575,31 @@
     }
 
     fileInput.addEventListener("change", async () => {
+      if (readingFile || sending) return;
+      const file = fileInput.files[0];
+      readingFile = true;
+      sendButton.disabled = true;
+      fileInput.disabled = true;
       try {
-        await readFile(fileInput.files[0]);
+        await readFile(file);
       } catch (error) {
-        fileStatus.textContent = error.message;
+        fileStatus.textContent = "Filfel: " + error.message;
         documentText = "";
         documentName = "";
+        fileInput.value = "";
+      } finally {
+        readingFile = false;
+        sendButton.disabled = false;
+        fileInput.disabled = false;
       }
     });
 
     async function sendMessage() {
       const message = messageInput.value.trim();
 
-      if (!message) return;
+      if (!message || readingFile || sending) return;
+      sending = true;
+      fileInput.disabled = true;
 
       addMessage(
         documentName ? message + "\n[Dokument: " + documentName + "]" : message,
@@ -616,6 +633,8 @@
           showLogin();
         }
       } finally {
+        sending = false;
+        fileInput.disabled = false;
         sendButton.disabled = false;
         sendButton.textContent = "Skicka";
       }
