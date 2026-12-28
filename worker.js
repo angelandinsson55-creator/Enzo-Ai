@@ -95,7 +95,33 @@ export default {
 
         await env.DB.prepare(
           "INSERT INTO memories (content, category) VALUES (?, ?)"
-        ).bind(memoryText, "general").run();
+        const lowerMemory = memoryText.toLowerCase();
+
+let category = "personal";
+
+if (
+  lowerMemory.includes("gillar") ||
+  lowerMemory.includes("föredrar") ||
+  lowerMemory.includes("tycker om")
+) {
+  category = "preference";
+} else if (
+  lowerMemory.includes("projekt") ||
+  lowerMemory.includes("bygger") ||
+  lowerMemory.includes("utvecklar")
+) {
+  category = "project";
+} else if (
+  lowerMemory.includes("mål") ||
+  lowerMemory.includes("planerar") ||
+  lowerMemory.includes("vill uppnå")
+) {
+  category = "goal";
+}
+
+await env.DB.prepare(
+  "INSERT INTO memories (content, category) VALUES (?, ?)"
+).bind(memoryText, category).run();
       }
 
       // 2. Hämta sparade minnen
