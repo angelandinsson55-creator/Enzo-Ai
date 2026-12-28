@@ -129,9 +129,15 @@ export default {
 
         const category = categorizeMemory(memoryText);
 
-        await env.DB.prepare(
-          "INSERT INTO memories (content, category) VALUES (?, ?)"
-        ).bind(memoryText, category).run();
+const existingMemory = await env.DB.prepare(
+  "SELECT id FROM memories WHERE LOWER(TRIM(content)) = LOWER(TRIM(?)) LIMIT 1"
+).bind(memoryText).first();
+
+if (!existingMemory) {
+  await env.DB.prepare(
+    "INSERT INTO memories (content, category) VALUES (?, ?)"
+  ).bind(memoryText, category).run();
+}
       }
 
       // 2. Hämta gamla och nya minnen
