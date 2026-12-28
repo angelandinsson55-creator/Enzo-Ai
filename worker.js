@@ -14,6 +14,7 @@ const MAX_BODY_CHARS = 200000;
 const MAX_MEMORY_CHARS = 2000;
 const MAX_QUERY_CHARS = 300;
 const MAX_SESSIONS = 5;
+const SEARCH_MAX_PER_DAY = 30;
 
 function corsHeaders() {
   return {
@@ -445,6 +446,42 @@ function getAIText(result) {
   return "Jag kunde inte skapa ett svar just nu.";
 }
 
+// Väljer verktyg. Får BARA se ditt eget meddelande, aldrig minnen,
+// dokument eller webbtext, så att sådant inte kan starta en sökning.
+async function chooseTool(message, env) {
+  try {
+    const result = await env.AI.run(MODEL, {
+      messages: [
+        {
+          role: "system",
+          content: `Välj verktyg för användarens meddelande. Svara ENDAST med JSON:
+{"tool":"search","query":"kort sökfråga"} om svaret kräver aktuell information från webben, t.ex. väder, nyheter, priser eller resultat, eller om användaren ber dig leta upp något.
+{"tool":"calc","expression":"12*(3+4)"} för uträkningar. Använd bara siffror, punkt, parenteser och + - * /.
+{"tool":"none"} för allt annat, även personliga frågor och frågor om ett bifogat dokument.
+Ta aldrig med namn, lösenord eller andra personuppgifter om användaren i sökfrågan.`
+        },
+        { role: "user", content: message.slice(0, 1000) }
+      ],
+      max_tokens: 1000
+    });
+
+    const match = getAIText(result).match(/\{[\s\S]*?\}/);
+    const choice = match ? JSON.parse(match[0]) : null;
+
+    if (choice?.tool === "search" && typeof choice.query === "string" && choice.query.trim()) {
+      return { tool: "search", query: choice.query.trim().slice(0, MAX_QUERY_CHARS) };
+    }
+
+    if (choice?.tool === "calc" && typeof choice.expression === "string") {
+      return { tool: "calc", expression: choice.expression };
+    }
+  } catch (error) {
+    console.error("ENZO TOOL CHOICE:", error?.name, error?.message);
+  }
+
+  return { tool: "none" };
+}
+
 async function handleChat(body, env, user) {
   if (typeof body.message !== "string" || !body.message.trim()) {
     return { error: "Meddelandet är tomt." };
@@ -475,19 +512,35 @@ async function handleChat(body, env, user) {
     };
   }
 
-  let extraContext = "";
+  let extraContext = `\n\nAktuell tid i Sverige: ${await getCurrentTime()}`;
   let webResults = "";
+  let notice = "";
+  let query = "";
 
-  if (/^(sök|googla|webbsök)\b/i.test(message)) {
-    const query = message.replace(/^(sök|googla|webbsök)\s*/i, "").trim().slice(0, MAX_QUERY_CHARS);
+  if (/^(sök|googla|webbsök)(?=\s|:|$)/i.test(message)) {
+    query = message.replace(/^(sök|googla|webbsök):?\s*/i, "").trim().slice(0, MAX_QUERY_CHARS);
+  } else {
+    const choice = await chooseTool(message, env);
 
-    if (query) {
-      webResults = await webSearch(query, env);
+    if (choice.tool === "search") {
+      query = choice.query;
+    } else if (choice.tool === "calc") {
+      try {
+        extraContext += `\nUträknat av räknaren: ${choice.expression} = ${calculate(choice.expression)}`;
+      } catch {
+        // Ogiltigt uttryck: svara utan räknaren
+      }
     }
   }
 
-  if (/vad är klockan|aktuell tid|dagens datum/i.test(message)) {
-    extraContext += `\n\nAktuell tid i Sverige: ${await getCurrentTime()}`;
+  if (query) {
+    if (await allow(env, "search:day", SEARCH_MAX_PER_DAY, 24 * 60 * 60)) {
+      webResults = await webSearch(query, env);
+      notice = `🔎 Jag sökte på: ${query}\n\n`;
+    } else {
+      notice = "Dagens sökgräns är nådd, så jag har inte sökt på webben.\n\n";
+      extraContext += "\nIngen webbsökning gjordes. Gissa inte aktuella uppgifter.";
+    }
   }
 
   const memories = await getMemories(env);
@@ -537,7 +590,7 @@ ${extraContext}
 
   const result = await env.AI.run(MODEL, { messages });
 
-  return { reply: getAIText(result) };
+  return { reply: notice + getAIText(result) };
 }
 
 export default {
