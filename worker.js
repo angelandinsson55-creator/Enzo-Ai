@@ -29,21 +29,26 @@ const enzoTools = [
       parameters: {
         type: "object",
         properties: {
-          a: {
-            type: "number",
-            description: "Det första talet."
-          },
-          b: {
-            type: "number",
-            description: "Det andra talet."
-          },
+          a: { type: "number" },
+          b: { type: "number" },
           operation: {
             type: "string",
-            enum: ["add", "subtract", "multiply", "divide"],
-            description: "Vilken beräkning som ska utföras."
+            enum: ["add", "subtract", "multiply", "divide"]
           }
         },
         required: ["a", "b", "operation"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_current_time",
+      description: "Hämtar aktuellt datum och tid i Sverige.",
+      parameters: {
+        type: "object",
+        properties: {},
+        required: []
       }
     }
   }
@@ -69,22 +74,18 @@ const enzoToolHandlers = {
       case "add":
         result = a + b;
         break;
-
       case "subtract":
         result = a - b;
         break;
-
       case "multiply":
         result = a * b;
         break;
-
       case "divide":
         if (b === 0) {
           throw new Error("Det går inte att dividera med noll.");
         }
         result = a / b;
         break;
-
       default:
         throw new Error("Okänd beräkningsmetod.");
     }
@@ -94,13 +95,29 @@ const enzoToolHandlers = {
     }
 
     return result;
+  },
+
+  get_current_time() {
+    const now = new Date();
+
+    return {
+      timezone: "Europe/Stockholm",
+      iso: now.toISOString(),
+      local: new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Europe/Stockholm",
+        dateStyle: "full",
+        timeStyle: "long"
+      }).format(now)
+    };
   }
 };
 
 // UTFÖR ETT VERKTYG
 function executeEnzoTool(toolCall) {
-  console.log("ENZO TOOL CALLED:", toolCall.function.name);
   const functionName = toolCall?.function?.name;
+
+  console.log("ENZO TOOL CALLED:", functionName);
+
   const handler = enzoToolHandlers[functionName];
 
   if (!handler) {
@@ -119,13 +136,12 @@ function executeEnzoTool(toolCall) {
     throw new Error("Kunde inte läsa verktygets argument.");
   }
 
-  return handler(args);
+  return handler(args || {});
 }
 
-// HÄMTA AI-MEDDELANDE OAVSETT SVARSFORMAT
+// HÄMTA AI-MEDDELANDE
 function getAssistantMessage(result) {
   const data = result?.result || result;
-
   return data?.choices?.[0]?.message || null;
 }
 
@@ -183,9 +199,7 @@ export default {
     }
 
     if (request.method !== "POST") {
-      return json({
-        error: "Metoden stöds inte."
-      }, 405);
+      return json({ error: "Metoden stöds inte." }, 405);
     }
 
     try {
@@ -441,6 +455,8 @@ export default {
             "Använd tidigare meddelanden och relevanta sparade minnen. " +
             "Använd tillgängliga verktyg när de behövs. " +
             "Använd kalkylatorn vid exakta matematiska beräkningar. " +
+            "Använd get_current_time när användaren frågar efter aktuellt datum eller klockslag. " +
+            "Använd aldrig din egen uppskattning när ett verktyg kan ge ett exakt svar. " +
             "Hitta aldrig på resultat från verktyg. " +
             "Om ett verktyg misslyckas ska du vara ärlig om det. " +
             "Om användaren ber dig komma ihåg något och det har sparats, " +
@@ -473,9 +489,10 @@ export default {
 
       // 12. UTFÖR VERKTYGSANROP
       if (toolCalls.length > 0) {
+        const activeToolCalls = toolCalls.slice(0, 5);
         const toolMessages = [];
 
-        for (const toolCall of toolCalls.slice(0, 5)) {
+        for (const toolCall of activeToolCalls) {
           let toolResponse;
 
           try {
@@ -505,7 +522,7 @@ export default {
             ...aiMessages,
             {
               role: "assistant",
-              tool_calls: toolCalls.slice(0, 5)
+              tool_calls: activeToolCalls
             },
             ...toolMessages
           ],
