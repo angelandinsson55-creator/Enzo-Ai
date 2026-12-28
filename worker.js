@@ -76,7 +76,15 @@ export default {
         message: result.response || "Jag kunde inte skapa ett svar."
       });
 
-    } catch (error) {
+  
+} catch (error) {
+  return json({
+    name: "Enzo",
+    status: "error",
+    error: String(error?.message || error)
+  }, 500);
+}
+
       return json({
         name: "Enzo",
         status: "error",
