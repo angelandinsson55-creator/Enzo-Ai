@@ -159,6 +159,41 @@ if (!existingMemory) {
           memory.category = newCategory;
         }
       }
+            // 3.5 Svara direkt på frågor om sparade minnen
+      const question = latestMessage.toLowerCase();
+
+      let selectedMemories = null;
+      let memoryLabel = "";
+
+      if (
+        /vad (kommer|kan) du ihåg om mig|vad minns du om mig|visa mina minnen|vad vet du om mig/.test(question)
+      ) {
+        selectedMemories = memories;
+        memoryLabel = "Det här är vad jag kommer ihåg om dig:";
+      } else if (
+        /preferenser|vad gillar jag|vad föredrar jag/.test(question)
+      ) {
+        selectedMemories = memories.filter(m => m.category === "preference");
+        memoryLabel = "Dina sparade preferenser:";
+      } else if (
+        /mina projekt|vilka projekt|vad vet du om mina projekt/.test(question)
+      ) {
+        selectedMemories = memories.filter(m => m.category === "project");
+        memoryLabel = "Dina sparade projekt:";
+      }
+
+      if (selectedMemories !== null) {
+        const message = selectedMemories.length
+          ? memoryLabel + "\n" +
+            selectedMemories.map(m => "- " + m.content).join("\n")
+          : "Jag har inga sparade uppgifter inom det området ännu.";
+
+        return json({
+          name: "Enzo",
+          status: "success",
+          message
+        });
+      }
 
       // 4. Förbered minnesinformationen till AI:n
       const memoryContext = memories.length
