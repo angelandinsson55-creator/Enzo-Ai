@@ -1,39 +1,42 @@
 
 # ENZO – SECURITY IMPLEMENTATION PLAN
 
-**Version:** 1.0  
+**Version:** 2.0  
 **Status:** PLANERAD – inte implementerad  
-**Syfte:** Planera och testa Enzos säkerhetsgrund.
+**Syfte:** Bygga en säker inloggning och behörighetsstruktur utan extra betaltjänster.
 
 ---
 
 ## 1. MÅL
 
-Enzo ska vara privat och endast kunna användas av godkända användare.
+Enzo ska vara privat och endast kunna användas av ägaren.
 
-Användaren är Enzos ägare och högsta beslutsfattare.
+Ägaren är Enzos högsta beslutsfattare.
 
-Säkerheten ska byggas innan Enzo får mer avancerad självständighet.
+Säkerheten ska vara på plats innan Enzo får mer avancerad självständighet.
 
-## 2. INLOGGNING
+## 2. EGEN INLOGGNING
 
-Föreslagen lösning: Cloudflare Access.
+Enzo ska använda ett eget inloggningssystem.
 
-Mål:
-- Endast ägarens godkända e-postadress får tillgång.
-- Inloggning ska kontrolleras av Cloudflare.
-- Backend ska kontrollera identiteten.
-- Enzo ska inte lita på uppgifter som bara skickas från webbläsaren.
+Teknik:
+- Cloudflare Worker
+- Cloudflare D1
+- Enzos befintliga frontend
 
-Lösningen ska testas med nuvarande GitHub Pages-frontend och Cloudflare Worker.
-
-Om integrationen inte fungerar tillförlitligt ska arkitekturen utvärderas innan implementation.
+Krav:
+- Ägaren ska kunna logga in med lösenord.
+- Lösenord ska lagras med säker lösenordshashning, aldrig i klartext.
+- Backend ska verifiera varje skyddat API-anrop.
+- Inloggade sessioner ska ha utgångstid.
+- Utloggning ska avsluta sessionen.
+- Hemliga nycklar ska aldrig placeras i frontend eller GitHub.
 
 ## 3. PRIVATA ANVÄNDARDATA
 
-Alla personliga uppgifter ska kopplas till en verifierad användaridentitet.
+Alla personliga uppgifter ska kopplas till rätt användarkonto.
 
-Det gäller bland annat:
+Det gäller:
 - Minnen
 - Projekt
 - Uppgifter
@@ -42,14 +45,14 @@ Det gäller bland annat:
 - Godkännanden
 - Historik
 
-En användare får aldrig kunna läsa eller ändra en annan användares uppgifter.
+En användare får aldrig kunna läsa eller ändra någon annans uppgifter.
 
 ## 4. BEHÖRIGHETER
 
 Enzo ska följa dessa regler:
 
 - Ägaren bestämmer vilka uppgifter Enzo får utföra.
-- Enzo får planera och arbeta inom ett godkänt uppdrag.
+- Enzo får arbeta inom ett godkänt uppdrag.
 - Enzo får inte ge sig själv nya behörigheter.
 - Känsliga handlingar kräver separat godkännande.
 - Ägaren kan pausa eller stoppa arbetet.
@@ -64,53 +67,59 @@ Exempel på handlingar som kräver godkännande:
 ## 5. BACKEND-SKYDD
 
 Cloudflare Worker ska kontrollera:
-- Att användaren är autentiserad.
+- Att användaren är inloggad.
+- Att sessionen är giltig.
 - Att användaren har rätt behörighet.
 - Att inkommande data följer tillåtna format och storleksgränser.
-- Att förfrågningar inte överskrider rimliga gränser.
+- Att förfrågningar begränsas för att motverka missbruk.
 - Att användarens data hålls åtskild.
 
-CORS ska inte användas som ersättning för autentisering.
+CORS är inte autentisering och får inte användas som enda säkerhetsskydd.
 
 ## 6. MINNESSKYDD
 
 Minnesfunktionerna ska byggas om så att:
 - Varje minne tillhör rätt användare.
 - Radering bara påverkar rätt användares minnen.
-- Raderingsbekräftelser är kopplade till rätt användare.
-- Tillfälliga godkännanden inte kan återanvändas av andra.
+- Raderingsbekräftelser är kopplade till rätt session och användare.
+- Tillfälliga godkännanden har utgångstid.
 - Känslig information hanteras försiktigt.
 
 ## 7. TESTER
 
 Följande ska testas innan säkerheten godkänns:
 
-1. En obehörig person kan inte använda Enzos backend.
-2. En inloggad användare kan använda Enzo.
-3. En användare kan inte läsa någon annans minnen.
-4. En användare kan inte radera någon annans data.
-5. Känsliga handlingar kräver godkännande.
-6. Ogiltiga förfrågningar avvisas.
-7. Inloggning och API-anrop fungerar från Enzos hemsida.
-8. Säkerheten fungerar även om någon försöker anropa backend direkt.
+1. En utloggad person kan inte använda skyddade funktioner.
+2. Ägaren kan logga in.
+3. Fel lösenord avvisas.
+4. Utgångna sessioner avvisas.
+5. Utloggning avslutar sessionen.
+6. Minnen kan inte läsas av obehöriga.
+7. En användare kan inte radera någon annans data.
+8. Känsliga handlingar kräver godkännande.
+9. Backend avvisar ogiltiga förfrågningar.
+10. Säkerheten fungerar även vid direkta API-anrop.
 
 ## 8. KOSTNAD
 
-Målet är 0 kr.
+Målet är 0 kr i extra tjänstekostnader.
 
-Cloudflare Access gratisplan undersöks som förstahandsalternativ.
+Befintliga Cloudflare-tjänster ska användas inom deras kostnadsfria gränser.
 
-Eventuella begränsningar och framtida kostnader ska kontrolleras innan lösningen tas i bruk.
+Ingen betalningsmetod eller automatisk betalning ska krävas för den planerade lösningen.
+
+Eventuella kostnadsrisker ska undersökas innan nya tjänster aktiveras.
 
 ## 9. IMPLEMENTERINGSORDNING
 
-1. Testa Cloudflare Access.
-2. Säkerställ att Worker kan verifiera användaridentiteten.
-3. Bygg användarägda data och minnen.
-4. Lägg till behörighetskontroller.
-5. Skydda känsliga handlingar med godkännanden.
-6. Testa säkerheten.
-7. Låt ägaren godkänna resultatet.
+1. Planera databasstruktur för användarkonto och sessioner.
+2. Bygga säker lösenordshantering.
+3. Bygga inloggning och utloggning.
+4. Skydda Cloudflare Worker.
+5. Koppla minnen till användarkontot.
+6. Bygga behörighetskontroller.
+7. Testa säkerheten.
+8. Låta ägaren godkänna resultatet.
 
 ## 10. GODKÄNNANDE
 
