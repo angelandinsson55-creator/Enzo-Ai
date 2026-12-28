@@ -99,6 +99,7 @@ const enzoToolHandlers = {
 
 // UTFÖR ETT VERKTYG
 function executeEnzoTool(toolCall) {
+  console.log("ENZO TOOL CALLED:", toolCall.function.name);
   const functionName = toolCall?.function?.name;
   const handler = enzoToolHandlers[functionName];
 
