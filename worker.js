@@ -41,9 +41,7 @@ export default {
       }
 
       if (userMessage.length > 4000) {
-        return json({
-          error: "Meddelandet är för långt."
-        }, 400);
+        return json({ error: "Meddelandet är för långt." }, 400);
       }
 
       const result = await env.AI.run(
@@ -70,13 +68,29 @@ export default {
         }
       );
 
+      const answer =
+        result.response ||
+        result.choices?.[0]?.message?.content;
+
+      if (!answer) {
+        console.log("Oväntat AI-resultat:", JSON.stringify(result));
+
+        return json({
+          name: "Enzo",
+          status: "error",
+          error: "AI-modellen returnerade inget läsbart svar."
+        }, 502);
+      }
+
       return json({
         name: "Enzo",
         status: "success",
-        message: result.response || "Jag kunde inte skapa ett svar."
+        message: answer
       });
 
     } catch (error) {
+      console.error("Enzo AI-fel:", error);
+
       return json({
         name: "Enzo",
         status: "error",
