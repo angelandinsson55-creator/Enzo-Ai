@@ -462,7 +462,8 @@ Ta aldrig med namn, lösenord eller andra personuppgifter om användaren i sökf
         },
         { role: "user", content: message.slice(0, 1000) }
       ],
-      max_tokens: 1000
+      max_tokens: 200,
+      chat_template_kwargs: { enable_thinking: false }
     });
 
     const match = getAIText(result).match(/\{[\s\S]*?\}/);
@@ -487,7 +488,15 @@ async function handleChat(body, env, user) {
     return { error: "Meddelandet är tomt." };
   }
 
-  const message = body.message.trim().slice(0, 10000);
+  let message = body.message.trim().slice(0, 10000);
+
+  // "Tänk noga: ..." slår på tänkläget (långsammare men mer genomtänkt)
+  const think = /^tänk noga(?=\s|:|,|$)[:,]?\s*/i;
+  const thinkHard = think.test(message);
+  if (thinkHard) {
+    message = message.replace(think, "");
+    if (!message) return { reply: "Skriv din fråga efter ”tänk noga:”." };
+  }
   const documentText =
     typeof body.documentText === "string"
       ? body.documentText.slice(0, 20000)
@@ -588,7 +597,11 @@ ${extraContext}
     { role: "user", content: userContent }
   ];
 
-  const result = await env.AI.run(MODEL, { messages });
+  const result = await env.AI.run(MODEL, {
+    messages,
+    max_tokens: thinkHard ? 8000 : 2000,
+    chat_template_kwargs: { enable_thinking: thinkHard }
+  });
 
   return { reply: notice + getAIText(result) };
 }
