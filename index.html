@@ -13,462 +13,624 @@
 
     body {
       margin: 0;
-      min-height: 100vh;
       background: #101512;
-      color: #f0f3f0;
+      color: #e8eee9;
       font-family: Arial, sans-serif;
-      display: flex;
-      flex-direction: column;
+      min-height: 100vh;
     }
 
     header {
+      height: 68px;
+      background: #151d18;
+      border-bottom: 1px solid #29352d;
       display: flex;
       align-items: center;
-      gap: 14px;
-      padding: 20px 7%;
-      border-bottom: 1px solid #29342c;
-      background: #151d18;
+      justify-content: space-between;
+      padding: 0 22px;
     }
 
     .logo {
-      width: 42px;
-      height: 42px;
-      border-radius: 13px;
-      background: #9ab69e;
-      color: #101512;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      color: #9ab69e;
       font-size: 23px;
       font-weight: bold;
     }
 
-    header h1 { margin: 0; font-size: 21px; }
-
-    header p {
-      margin: 4px 0 0;
-      color: #9ab69e;
-      font-size: 10px;
-      letter-spacing: 2px;
+    .status {
+      color: #8eaa94;
+      font-size: 13px;
     }
 
     main {
-      width: 100%;
-      max-width: 850px;
+      max-width: 950px;
       margin: 0 auto;
-      padding: 35px 20px;
-      flex: 1;
-      display: flex;
-      flex-direction: column;
+      padding: 24px 16px;
     }
 
-    .welcome {
-      text-align: center;
-      margin: auto 0 35px;
+    #authPanel {
+      max-width: 420px;
+      margin: 65px auto;
+      background: #151d18;
+      border: 1px solid #29352d;
+      border-radius: 14px;
+      padding: 26px;
     }
 
-    .welcome h2 { font-size: 30px; margin-bottom: 10px; }
-    .welcome p { color: #9aa79d; }
-
-    .messages {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      padding-bottom: 25px;
+    h1 {
+      font-size: 25px;
+      margin-top: 0;
+      color: #b6cbb9;
     }
 
-    .message {
-      max-width: 80%;
-      padding: 14px 17px;
-      border-radius: 15px;
-      background: #202b23;
-      line-height: 1.5;
-      overflow-wrap: anywhere;
-      white-space: pre-wrap;
+    input, textarea, button {
+      font: inherit;
     }
 
-    .message.user {
-      align-self: flex-end;
-      background: #9ab69e;
-      color: #101512;
+    .auth-input {
+      width: 100%;
+      padding: 13px;
+      margin: 8px 0;
+      background: #0e1410;
+      color: white;
+      border: 1px solid #344238;
+      border-radius: 8px;
     }
 
-    .assistant-message {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 6px;
-      max-width: 80%;
-    }
-
-    .assistant-message .message {
-      max-width: 100%;
-    }
-
-    .copy-button {
-      padding: 5px 10px;
-      border: 1px solid #405247;
-      border-radius: 7px;
-      background: transparent;
-      color: #a9c5ad;
-      font-size: 11px;
-      font-weight: normal;
+    button {
       cursor: pointer;
     }
 
-    .copy-button:hover {
-      background: #26352a;
-      color: white;
+    .primary {
+      width: 100%;
+      padding: 13px;
+      margin-top: 12px;
+      border: 0;
+      border-radius: 8px;
+      background: #78977e;
+      color: #101512;
+      font-weight: bold;
     }
 
-    .file-area {
-      margin-top: 15px;
-      padding: 12px;
-      background: #1b241e;
-      border: 1px solid #344237;
+    .secondary {
+      background: transparent;
+      border: 1px solid #526657;
+      color: #b8cbbb;
+      padding: 9px 13px;
+      border-radius: 8px;
+    }
+
+    .muted {
+      color: #9aa79d;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    #authError {
+      color: #f0a3a3;
+      font-size: 14px;
+      margin-top: 12px;
+    }
+
+    #chatPanel {
+      display: none;
+    }
+
+    #messages {
+      min-height: 55vh;
+      max-height: 65vh;
+      overflow-y: auto;
+      padding: 10px 0 25px;
+    }
+
+    .message {
+      background: #19221c;
+      border: 1px solid #29372e;
       border-radius: 12px;
+      padding: 15px;
+      margin: 12px 0;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .message.user {
+      background: #202c23;
+      border-color: #3a4b3d;
+    }
+
+    .message-label {
+      color: #9ab69e;
+      font-size: 12px;
+      font-weight: bold;
+      margin-bottom: 7px;
+    }
+
+    .copy-button {
+      margin-top: 10px;
+      background: transparent;
+      border: 1px solid #526657;
+      color: #b8cbbb;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+
+    .composer {
+      background: #151d18;
+      border: 1px solid #29352d;
+      border-radius: 12px;
+      padding: 12px;
+    }
+
+    #messageInput {
+      width: 100%;
+      min-height: 85px;
+      resize: vertical;
+      background: transparent;
+      color: white;
+      border: 0;
+      outline: none;
+      padding: 7px;
+    }
+
+    .composer-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      border-top: 1px solid #29352d;
+      padding-top: 10px;
+    }
+
+    #fileInput {
+      display: none;
     }
 
     .file-label {
       display: inline-block;
-      color: #c4d8c7;
+      padding: 9px 12px;
+      border: 1px solid #526657;
+      border-radius: 8px;
+      color: #b8cbbb;
       cursor: pointer;
-      font-size: 14px;
-    }
-
-    .file-label:hover { color: white; }
-
-    #fileInput { display: none; }
-
-    #fileList {
-      margin-top: 10px;
-      color: #9aa79d;
       font-size: 13px;
     }
 
-    .input-area {
+    #fileStatus {
+      color: #9ab69e;
+      font-size: 12px;
+      margin-top: 8px;
+    }
+
+    #sendButton {
+      width: auto;
+      min-width: 110px;
+      margin: 0;
+      padding: 10px 18px;
+    }
+
+    #topActions {
       display: flex;
+      align-items: center;
       gap: 10px;
-      margin-top: 10px;
-      padding: 10px;
-      background: #1b241e;
-      border: 1px solid #344237;
-      border-radius: 16px;
     }
 
-    input[type="text"] {
-      flex: 1;
-      min-width: 0;
-      border: none;
-      background: transparent;
-      color: white;
-      font-size: 15px;
-      outline: none;
-      padding: 10px;
-    }
-
-    button {
-      border: none;
-      border-radius: 12px;
-      padding: 0 22px;
-      background: #9ab69e;
-      color: #101512;
-      font-weight: bold;
-      cursor: pointer;
-    }
-
-    button:hover { background: #b0c9b3; }
-    button:disabled { opacity: 0.6; cursor: wait; }
-
-    footer {
-      text-align: center;
-      color: #77847a;
-      font-size: 11px;
-      padding: 15px;
+    @media (max-width: 600px) {
+      header { padding: 0 13px; }
+      main { padding: 15px 10px; }
+      #messages { min-height: 50vh; }
     }
   </style>
 </head>
 
 <body>
   <header>
-    <div class="logo">E</div>
-    <div>
-      <h1>Enzo</h1>
-      <p>PERSONLIG AI-ASSISTENT</p>
+    <div class="logo">Enzo AI</div>
+    <div id="topActions">
+      <span class="status" id="statusText">Inte inloggad</span>
+      <button class="secondary" id="logoutButton" style="display:none">
+        Logga ut
+      </button>
     </div>
   </header>
 
   <main>
-    <section class="welcome" id="welcome">
-      <h2>Hej, jag är Enzo.</h2>
-      <p>Vad vill du att vi ska arbeta med idag?</p>
+    <section id="authPanel">
+      <h1 id="authTitle">Logga in på Enzo</h1>
+      <p class="muted" id="authDescription">
+        Logga in för att fortsätta.
+      </p>
+
+      <input
+        class="auth-input"
+        id="usernameInput"
+        value="Twitchkungen009"
+        readonly
+        aria-label="Användarnamn"
+      >
+
+      <input
+        class="auth-input"
+        id="passwordInput"
+        type="password"
+        placeholder="Lösenord"
+        autocomplete="current-password"
+      >
+
+      <input
+        class="auth-input"
+        id="setupKeyInput"
+        type="password"
+        placeholder="Registreringsnyckel"
+        style="display:none"
+        autocomplete="off"
+      >
+
+      <button class="primary" id="authButton">Logga in</button>
+
+      <p class="muted" style="margin-top:17px">
+        <span id="switchText">Har du inte skapat kontot än?</span>
+        <a href="#" id="switchAuth" style="color:#9ab69e">Registrera konto</a>
+      </p>
+
+      <div id="authError"></div>
     </section>
 
-    <section class="messages" id="messages"></section>
+    <section id="chatPanel">
+      <div id="messages">
+        <div class="message">
+          <div class="message-label">ENZO</div>
+          Hej! Jag är Enzo. Vad vill du arbeta med?
+        </div>
+      </div>
 
-    <div class="file-area">
-      <label class="file-label" for="fileInput">
-        + Lägg till fil (.txt eller .pdf)
-      </label>
+      <div class="composer">
+        <textarea
+          id="messageInput"
+          placeholder="Skriv ett meddelande till Enzo..."
+        ></textarea>
 
-      <input
-        id="fileInput"
-        type="file"
-        accept=".txt,.pdf,text/plain,application/pdf"
-        multiple
-        onchange="handleFiles()"
-      >
+        <div class="composer-actions">
+          <div>
+            <label class="file-label" for="fileInput">
+              Lägg till PDF eller TXT
+            </label>
+            <input
+              type="file"
+              id="fileInput"
+              accept=".pdf,.txt,application/pdf,text/plain"
+            >
+            <div id="fileStatus"></div>
+          </div>
 
-      <div id="fileList">Inga filer valda.</div>
-    </div>
-
-    <div class="input-area">
-      <input
-        id="messageInput"
-        type="text"
-        placeholder="Skriv ett meddelande till Enzo..."
-        onkeydown="if(event.key === 'Enter') sendMessage()"
-      >
-      <button id="sendButton" onclick="sendMessage()">Skicka</button>
-    </div>
+          <button class="primary" id="sendButton">Skicka</button>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <footer>Enzo AI · Under utveckling</footer>
-
   <script>
-    const conversation = [];
-    let selectedFiles = [];
+    const API_URL = "https://enzo-ai.angelandinsson55.workers.dev";
+    const OWNER_USERNAME = "Twitchkungen009";
+
+    const authPanel = document.getElementById("authPanel");
+    const chatPanel = document.getElementById("chatPanel");
+    const authTitle = document.getElementById("authTitle");
+    const authDescription = document.getElementById("authDescription");
+    const authButton = document.getElementById("authButton");
+    const authError = document.getElementById("authError");
+    const setupKeyInput = document.getElementById("setupKeyInput");
+    const passwordInput = document.getElementById("passwordInput");
+    const switchAuth = document.getElementById("switchAuth");
+    const switchText = document.getElementById("switchText");
+    const statusText = document.getElementById("statusText");
+    const logoutButton = document.getElementById("logoutButton");
+    const messages = document.getElementById("messages");
+    const messageInput = document.getElementById("messageInput");
+    const sendButton = document.getElementById("sendButton");
+    const fileInput = document.getElementById("fileInput");
+    const fileStatus = document.getElementById("fileStatus");
+
+    let registering = false;
+    let documentText = "";
+    let documentName = "";
 
     if (window.pdfjsLib) {
       pdfjsLib.GlobalWorkerOptions.workerSrc =
         "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
     }
 
-    async function readPdf(file) {
-      if (!window.pdfjsLib) {
-        throw new Error("PDF-läsaren kunde inte laddas.");
-      }
-
-      const buffer = await file.arrayBuffer();
-
-      const pdf = await pdfjsLib.getDocument({
-        data: new Uint8Array(buffer)
-      }).promise;
-
-      if (pdf.numPages > 30) {
-        throw new Error(file.name + " har fler än 30 sidor.");
-      }
-
-      let fullText = "";
-
-      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-        const page = await pdf.getPage(pageNumber);
-        const textContent = await page.getTextContent();
-
-        const pageText = textContent.items
-          .map(item => item.str)
-          .join(" ");
-
-        fullText += "\n\nSida " + pageNumber + ":\n" + pageText;
-      }
-
-      if (!fullText.trim()) {
-        throw new Error(
-          file.name + " verkar sakna läsbar text. Skannade PDF-filer stöds inte ännu."
-        );
-      }
-
-      return fullText;
+    function getToken() {
+      return sessionStorage.getItem("enzo_session");
     }
 
-    async function handleFiles() {
-      const input = document.getElementById("fileInput");
-      const fileList = document.getElementById("fileList");
+    async function apiRequest(body, useAuth = false) {
+      const headers = {
+        "Content-Type": "application/json"
+      };
 
-      selectedFiles = [];
-      fileList.textContent = "Läser filer...";
+      if (useAuth && getToken()) {
+        headers.Authorization = "Bearer " + getToken();
+      }
+
+      const response = await fetch(API_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body)
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Något gick fel.");
+      }
+
+      return data;
+    }
+
+    function showChat(username) {
+      authPanel.style.display = "none";
+      chatPanel.style.display = "block";
+      logoutButton.style.display = "inline-block";
+      statusText.textContent = username || OWNER_USERNAME;
+    }
+
+    function showLogin() {
+      sessionStorage.removeItem("enzo_session");
+      authPanel.style.display = "block";
+      chatPanel.style.display = "none";
+      logoutButton.style.display = "none";
+      statusText.textContent = "Inte inloggad";
+    }
+
+    async function checkSession() {
+      if (!getToken()) {
+        showLogin();
+        return;
+      }
 
       try {
-        for (const file of input.files) {
-          const name = file.name.toLowerCase();
+        const result = await apiRequest(
+          { action: "check_session" },
+          true
+        );
+        showChat(result.username);
+      } catch {
+        showLogin();
+      }
+    }
 
-          if (!name.endsWith(".txt") && !name.endsWith(".pdf")) {
-            throw new Error("Endast TXT- och PDF-filer stöds.");
+    function setAuthMode(register) {
+      registering = register;
+      authError.textContent = "";
+
+      if (register) {
+        authTitle.textContent = "Skapa Enzo-konto";
+        authDescription.textContent =
+          "Skapa ditt ägarkonto. Registrering kan bara göras en gång.";
+        authButton.textContent = "Skapa konto";
+        setupKeyInput.style.display = "block";
+        passwordInput.autocomplete = "new-password";
+        switchText.textContent = "Har du redan ett konto?";
+        switchAuth.textContent = "Logga in";
+      } else {
+        authTitle.textContent = "Logga in på Enzo";
+        authDescription.textContent = "Logga in för att fortsätta.";
+        authButton.textContent = "Logga in";
+        setupKeyInput.style.display = "none";
+        passwordInput.autocomplete = "current-password";
+        switchText.textContent = "Har du inte skapat kontot än?";
+        switchAuth.textContent = "Registrera konto";
+      }
+    }
+
+    switchAuth.addEventListener("click", event => {
+      event.preventDefault();
+      setAuthMode(!registering);
+    });
+
+    authButton.addEventListener("click", async () => {
+      authError.textContent = "";
+      authButton.disabled = true;
+      authButton.textContent = "Arbetar...";
+
+      try {
+        const password = passwordInput.value;
+
+        if (!password) {
+          throw new Error("Skriv ditt lösenord.");
+        }
+
+        let result;
+
+        if (registering) {
+          if (password.length < 12) {
+            throw new Error("Lösenordet måste vara minst 12 tecken.");
           }
 
-          if (file.size > 10000000) {
-            throw new Error(file.name + " är för stor. Max 10 MB.");
-          }
-
-          let content;
-
-          if (name.endsWith(".pdf")) {
-            content = await readPdf(file);
-          } else {
-            if (file.size > 500000) {
-              throw new Error(file.name + " är för stor. Max 500 KB.");
-            }
-
-            content = await file.text();
-          }
-
-          selectedFiles.push({
-            name: file.name,
-            content: content
+          result = await apiRequest({
+            action: "register",
+            username: OWNER_USERNAME,
+            password,
+            setupKey: setupKeyInput.value
+          });
+        } else {
+          result = await apiRequest({
+            action: "login",
+            username: OWNER_USERNAME,
+            password
           });
         }
 
-        fileList.textContent = selectedFiles.length
-          ? selectedFiles.map(file => "📄 " + file.name).join(" · ")
-          : "Inga filer valda.";
-
+        sessionStorage.setItem("enzo_session", result.token);
+        passwordInput.value = "";
+        setupKeyInput.value = "";
+        showChat(result.username);
       } catch (error) {
-        selectedFiles = [];
-        input.value = "";
-        fileList.textContent = "Fel: " + error.message;
+        authError.textContent = error.message;
+      } finally {
+        authButton.disabled = false;
+        authButton.textContent = registering ? "Skapa konto" : "Logga in";
       }
+    });
+
+    logoutButton.addEventListener("click", async () => {
+      try {
+        await apiRequest({ action: "logout" }, true);
+      } catch {}
+
+      showLogin();
+    });
+
+    function addMessage(text, sender) {
+      const wrapper = document.createElement("div");
+      wrapper.className = "message " + sender;
+
+      const label = document.createElement("div");
+      label.className = "message-label";
+      label.textContent = sender === "user" ? "DU" : "ENZO";
+
+      const content = document.createElement("div");
+      content.textContent = text;
+
+      wrapper.appendChild(label);
+      wrapper.appendChild(content);
+
+      if (sender !== "user") {
+        const copyButton = document.createElement("button");
+        copyButton.className = "copy-button";
+        copyButton.textContent = "Kopiera svar";
+
+        copyButton.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            copyButton.textContent = "Kopierat!";
+            setTimeout(() => {
+              copyButton.textContent = "Kopiera svar";
+            }, 1500);
+          } catch {
+            copyButton.textContent = "Kunde inte kopiera";
+          }
+        });
+
+        wrapper.appendChild(copyButton);
+      }
+
+      messages.appendChild(wrapper);
+      messages.scrollTop = messages.scrollHeight;
+
+      return wrapper;
     }
 
-    async function copyAnswer(text, button) {
-      try {
-        if (navigator.clipboard && window.isSecureContext) {
-          await navigator.clipboard.writeText(text);
-        } else {
-          const textArea = document.createElement("textarea");
-          textArea.value = text;
-          textArea.style.position = "fixed";
-          textArea.style.opacity = "0";
+    async function readFile(file) {
+      documentText = "";
+      documentName = "";
+      fileStatus.textContent = "";
 
-          document.body.appendChild(textArea);
-          textArea.select();
+      if (!file) return;
 
-          const copied = document.execCommand("copy");
-          textArea.remove();
+      if (file.size > 5 * 1024 * 1024) {
+        throw new Error("Filen får inte vara större än 5 MB.");
+      }
 
-          if (!copied) {
-            throw new Error("Kunde inte kopiera texten.");
-          }
+      const name = file.name.toLowerCase();
+      let text = "";
+
+      if (name.endsWith(".txt")) {
+        text = await file.text();
+      } else if (name.endsWith(".pdf")) {
+        if (!window.pdfjsLib) {
+          throw new Error("PDF-läsaren kunde inte laddas.");
         }
 
-        button.textContent = "Kopierat!";
-        
-        setTimeout(() => {
-          button.textContent = "Kopiera";
-        }, 1800);
+        const buffer = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({
+          data: new Uint8Array(buffer)
+        }).promise;
 
-      } catch (error) {
-        button.textContent = "Kunde inte kopiera";
+        const pages = [];
+
+        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+          const page = await pdf.getPage(pageNumber);
+          const content = await page.getTextContent();
+          pages.push(
+            content.items.map(item => item.str).join(" ")
+          );
+        }
+
+        text = pages.join("\n\n");
+      } else {
+        throw new Error("Välj en PDF- eller TXT-fil.");
       }
+
+      documentText = text.slice(0, 20000);
+      documentName = file.name;
+      fileStatus.textContent =
+        "Laddad: " + file.name + " (" + documentText.length + " tecken)";
     }
+
+    fileInput.addEventListener("change", async () => {
+      try {
+        await readFile(fileInput.files[0]);
+      } catch (error) {
+        fileStatus.textContent = error.message;
+        documentText = "";
+        documentName = "";
+      }
+    });
 
     async function sendMessage() {
-      const input = document.getElementById("messageInput");
-      const messages = document.getElementById("messages");
-      const welcome = document.getElementById("welcome");
-      const button = document.getElementById("sendButton");
+      const message = messageInput.value.trim();
 
-      const text = input.value.trim();
+      if (!message) return;
 
-      if ((!text && selectedFiles.length === 0) || button.disabled) return;
+      addMessage(
+        documentName ? message + "\n[Dokument: " + documentName + "]" : message,
+        "user"
+      );
 
-      welcome.style.display = "none";
+      messageInput.value = "";
+      sendButton.disabled = true;
+      sendButton.textContent = "Vänta...";
 
-      const displayText = text || "Jag har bifogat en fil.";
-
-      const userMessage = document.createElement("div");
-      userMessage.className = "message user";
-      userMessage.textContent = displayText;
-
-      if (selectedFiles.length) {
-        userMessage.textContent += "\n📎 " +
-          selectedFiles.map(file => file.name).join(", ");
-      }
-
-      messages.appendChild(userMessage);
-
-      const fileContents = selectedFiles.map(file =>
-        "\n\n--- FIL: " + file.name + " ---\n" + file.content
-      ).join("");
-
-      conversation.push({
-        role: "user",
-        content: displayText + fileContents
-      });
-
-      input.value = "";
-      document.getElementById("fileInput").value = "";
-      selectedFiles = [];
-      document.getElementById("fileList").textContent = "Inga filer valda.";
-
-      button.disabled = true;
-
-      const assistantMessage = document.createElement("div");
-      assistantMessage.className = "assistant-message";
-
-      const reply = document.createElement("div");
-      reply.className = "message";
-      reply.textContent = "Enzo arbetar...";
-
-      assistantMessage.appendChild(reply);
-      messages.appendChild(assistantMessage);
+      const loading = addMessage("Enzo arbetar...", "assistant");
 
       try {
-        const response = await fetch(
-          "https://enzo-ai.angelandinsson55.workers.dev",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-              messages: conversation
-            })
-          }
-        );
+        const result = await apiRequest({
+          message,
+          documentText
+        }, true);
 
-        const data = await response.json();
+        loading.remove();
+        addMessage(result.reply || "Enzo gav inget svar.", "assistant");
 
-        if (!response.ok || data.status === "error") {
-          throw new Error(data.error || "Serverfel: " + response.status);
-        }
-
-        const answer = data.message;
-
-        if (typeof answer !== "string" || !answer.trim()) {
-          throw new Error("Enzo returnerade inget svar.");
-        }
-
-        reply.textContent = answer;
-
-        const copyButton = document.createElement("button");
-        copyButton.type = "button";
-        copyButton.className = "copy-button";
-        copyButton.textContent = "Kopiera";
-
-        copyButton.addEventListener("click", () => {
-          copyAnswer(answer, copyButton);
-        });
-
-        assistantMessage.appendChild(copyButton);
-
-        conversation.push({
-          role: "assistant",
-          content: answer
-        });
-
+        documentText = "";
+        documentName = "";
+        fileInput.value = "";
+        fileStatus.textContent = "";
       } catch (error) {
-        reply.textContent = "Fel: " + error.message;
-        conversation.pop();
+        loading.remove();
+        addMessage(error.message, "assistant");
+
+        if (error.message.includes("logga in")) {
+          showLogin();
+        }
+      } finally {
+        sendButton.disabled = false;
+        sendButton.textContent = "Skicka";
       }
-
-      button.disabled = false;
-      input.focus();
-
-      messages.scrollIntoView({
-        behavior: "smooth",
-        block: "end"
-      });
     }
+
+    sendButton.addEventListener("click", sendMessage);
+
+    messageInput.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        sendMessage();
+      }
+    });
+
+    checkSession();
   </script>
 </body>
 </html>
