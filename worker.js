@@ -31,17 +31,52 @@ export default {
 
     try {
       const body = await request.json();
-      const userMessage = body.message;
 
-      if (
-        typeof userMessage !== "string" ||
-        !userMessage.trim()
+      let conversation = [];
+
+      if (Array.isArray(body.messages)) {
+        conversation = body.messages
+          .filter(
+            item =>
+              item &&
+              ["user", "assistant"].includes(item.role) &&
+              typeof item.content === "string"
+          )
+          .slice(-20)
+          .map(item => ({
+            role: item.role,
+            content: item.content.slice(0, 4000)
+          }));
+      } else if (
+        typeof body.message === "string" &&
+        body.message.trim()
       ) {
-        return json({ error: "Skriv ett meddelande." }, 400);
+        conversation = [
+          {
+            role: "user",
+            content: body.message.trim()
+          }
+        ];
       }
 
-      if (userMessage.length > 4000) {
-        return json({ error: "Meddelandet är för långt." }, 400);
+      if (
+        conversation.length === 0 ||
+        conversation[conversation.length - 1].role !== "user"
+      ) {
+        return json({
+          error: "Ett giltigt meddelande saknas."
+        }, 400);
+      }
+
+      const totalLength = conversation.reduce(
+        (total, item) => total + item.content.length,
+        0
+      );
+
+      if (totalLength > 12000) {
+        return json({
+          error: "Konversationen är för lång."
+        }, 400);
       }
 
       const result = await env.AI.run(
@@ -53,14 +88,12 @@ export default {
               content:
                 "Du är Enzo, en självständig AI-assistent. " +
                 "Du svarar på svenska om användaren inte ber om annat. " +
-                "Var tydlig, hjälpsam, naturlig och ärlig. " +
-                "Hitta aldrig på fakta eller påstå att du utfört något " +
-                "som du inte har gjort."
+                "Du är tydlig, hjälpsam, naturlig och ärlig. " +
+                "Använd tidigare meddelanden i konversationen för att " +
+                "förstå sammanhanget. Hitta aldrig på fakta eller " +
+                "påstå att du utfört något som du inte har gjort."
             },
-            {
-              role: "user",
-              content: userMessage.trim()
-            }
+            ...conversation
           ],
           chat_template_kwargs: {
             enable_thinking: false
@@ -73,8 +106,6 @@ export default {
         result.choices?.[0]?.message?.content;
 
       if (!answer) {
-        console.log("Oväntat AI-resultat:", JSON.stringify(result));
-
         return json({
           name: "Enzo",
           status: "error",
