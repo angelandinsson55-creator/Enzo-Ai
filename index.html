@@ -93,6 +93,34 @@
       color: #101512;
     }
 
+    .assistant-message {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      max-width: 80%;
+    }
+
+    .assistant-message .message {
+      max-width: 100%;
+    }
+
+    .copy-button {
+      padding: 5px 10px;
+      border: 1px solid #405247;
+      border-radius: 7px;
+      background: transparent;
+      color: #a9c5ad;
+      font-size: 11px;
+      font-weight: normal;
+      cursor: pointer;
+    }
+
+    .copy-button:hover {
+      background: #26352a;
+      color: white;
+    }
+
     .file-area {
       margin-top: 15px;
       padding: 12px;
@@ -301,6 +329,38 @@
       }
     }
 
+    async function copyAnswer(text, button) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const textArea = document.createElement("textarea");
+          textArea.value = text;
+          textArea.style.position = "fixed";
+          textArea.style.opacity = "0";
+
+          document.body.appendChild(textArea);
+          textArea.select();
+
+          const copied = document.execCommand("copy");
+          textArea.remove();
+
+          if (!copied) {
+            throw new Error("Kunde inte kopiera texten.");
+          }
+        }
+
+        button.textContent = "Kopierat!";
+        
+        setTimeout(() => {
+          button.textContent = "Kopiera";
+        }, 1800);
+
+      } catch (error) {
+        button.textContent = "Kunde inte kopiera";
+      }
+    }
+
     async function sendMessage() {
       const input = document.getElementById("messageInput");
       const messages = document.getElementById("messages");
@@ -342,10 +402,15 @@
 
       button.disabled = true;
 
+      const assistantMessage = document.createElement("div");
+      assistantMessage.className = "assistant-message";
+
       const reply = document.createElement("div");
       reply.className = "message";
       reply.textContent = "Enzo arbetar...";
-      messages.appendChild(reply);
+
+      assistantMessage.appendChild(reply);
+      messages.appendChild(assistantMessage);
 
       try {
         const response = await fetch(
@@ -374,6 +439,17 @@
         }
 
         reply.textContent = answer;
+
+        const copyButton = document.createElement("button");
+        copyButton.type = "button";
+        copyButton.className = "copy-button";
+        copyButton.textContent = "Kopiera";
+
+        copyButton.addEventListener("click", () => {
+          copyAnswer(answer, copyButton);
+        });
+
+        assistantMessage.appendChild(copyButton);
 
         conversation.push({
           role: "assistant",
