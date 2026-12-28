@@ -5,3 +5,13 @@ compatibility_date = "2026-12-28"
 
 [ai]
 binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "enzo-memory"
+database_id = "6599f4b3-3d9c-41ac-ac23-45b30fd7ef66"
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
