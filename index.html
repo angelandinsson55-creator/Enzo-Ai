@@ -7,9 +7,7 @@
   <title>Enzo AI</title>
 
   <style>
-    * {
-      box-sizing: border-box;
-    }
+    * { box-sizing: border-box; }
 
     body {
       margin: 0;
@@ -43,10 +41,7 @@
       font-weight: bold;
     }
 
-    header h1 {
-      margin: 0;
-      font-size: 21px;
-    }
+    header h1 { margin: 0; font-size: 21px; }
 
     header p {
       margin: 4px 0 0;
@@ -70,14 +65,8 @@
       margin: auto 0 35px;
     }
 
-    .welcome h2 {
-      font-size: 30px;
-      margin-bottom: 10px;
-    }
-
-    .welcome p {
-      color: #9aa79d;
-    }
+    .welcome h2 { font-size: 30px; margin-bottom: 10px; }
+    .welcome p { color: #9aa79d; }
 
     .messages {
       display: flex;
@@ -133,14 +122,8 @@
       cursor: pointer;
     }
 
-    button:hover {
-      background: #b0c9b3;
-    }
-
-    button:disabled {
-      opacity: 0.6;
-      cursor: wait;
-    }
+    button:hover { background: #b0c9b3; }
+    button:disabled { opacity: 0.6; cursor: wait; }
 
     footer {
       text-align: center;
@@ -152,7 +135,6 @@
 </head>
 
 <body>
-
   <header>
     <div class="logo">E</div>
     <div>
@@ -176,18 +158,15 @@
         placeholder="Skriv ett meddelande till Enzo..."
         onkeydown="if(event.key === 'Enter') sendMessage()"
       >
-
-      <button id="sendButton" onclick="sendMessage()">
-        Skicka
-      </button>
+      <button id="sendButton" onclick="sendMessage()">Skicka</button>
     </div>
   </main>
 
-  <footer>
-    Enzo AI · Under utveckling
-  </footer>
+  <footer>Enzo AI · Under utveckling</footer>
 
   <script>
+    const conversation = [];
+
     async function sendMessage() {
       const input = document.getElementById("messageInput");
       const messages = document.getElementById("messages");
@@ -204,6 +183,11 @@
       userMessage.className = "message user";
       userMessage.textContent = text;
       messages.appendChild(userMessage);
+
+      conversation.push({
+        role: "user",
+        content: text
+      });
 
       input.value = "";
       button.disabled = true;
@@ -222,28 +206,35 @@
               "Content-Type": "application/json"
             },
             body: JSON.stringify({
-              message: text
+              messages: conversation
             })
           }
         );
 
         const data = await response.json();
 
-        if (!response.ok) {
-          throw new Error(
-            data.error || "Serverfel: " + response.status
-          );
+        if (!response.ok || data.status === "error") {
+          throw new Error(data.error || "Serverfel: " + response.status);
         }
 
-        if (data.status === "error") {
-          throw new Error(data.error || "AI-fel");
+        const answer = data.message;
+
+        if (typeof answer !== "string" || !answer.trim()) {
+          throw new Error("Enzo returnerade inget svar.");
         }
 
-        reply.textContent =
-          data.message || "Enzo kunde inte skapa ett svar.";
+        reply.textContent = answer;
+
+        conversation.push({
+          role: "assistant",
+          content: answer
+        });
 
       } catch (error) {
         reply.textContent = "Fel: " + error.message;
+
+        // Ta bort det obesvarade meddelandet ur historiken.
+        conversation.pop();
       }
 
       button.disabled = false;
@@ -255,6 +246,5 @@
       });
     }
   </script>
-
 </body>
 </html>
