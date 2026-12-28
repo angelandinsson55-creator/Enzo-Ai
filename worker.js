@@ -21,11 +21,32 @@ export default {
       }, { headers: corsHeaders });
     }
 
+    if (request.method === "POST") {
+      try {
+        const body = await request.json();
+        const userMessage = body.message;
+
+        if (!userMessage || typeof userMessage !== "string") {
+          return Response.json({
+            error: "Meddelandet saknas."
+          }, { status: 400, headers: corsHeaders });
+        }
+
+        return Response.json({
+          name: "Enzo",
+          status: "received",
+          message: "Jag har tagit emot ditt meddelande: " + userMessage
+        }, { headers: corsHeaders });
+
+      } catch {
+        return Response.json({
+          error: "Kunde inte läsa meddelandet."
+        }, { status: 400, headers: corsHeaders });
+      }
+    }
+
     return Response.json({
-      error: "Metoden stöds inte ännu."
-    }, {
-      status: 405,
-      headers: corsHeaders
-    });
+      error: "Metoden stöds inte."
+    }, { status: 405, headers: corsHeaders });
   }
 };
