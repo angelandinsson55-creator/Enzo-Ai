@@ -15,6 +15,8 @@ const MAX_MEMORY_CHARS = 2000;
 const MAX_QUERY_CHARS = 300;
 const MAX_SESSIONS = 5;
 const SEARCH_MAX_PER_DAY = 30;
+const MAX_HISTORY = 12;          // senaste meddelandena i samtalet
+const MAX_HISTORY_CHARS = 4000;  // per meddelande
 
 function corsHeaders() {
   return {
@@ -448,7 +450,23 @@ function getAIText(result) {
 
 // Väljer verktyg. Får BARA se ditt eget meddelande, aldrig minnen,
 // dokument eller webbtext, så att sådant inte kan starta en sökning.
-async function chooseTool(message, env) {
+function cleanHistory(history) {
+  if (!Array.isArray(history)) return [];
+
+  return history
+    .slice(-MAX_HISTORY)
+    .filter(item =>
+      (item?.role === "user" || item?.role === "assistant") &&
+      typeof item.content === "string"
+    )
+    .map(item => ({
+      role: item.role,
+      content: item.content.replace(/^🔎 Jag sökte på:.*\n\n/, "").slice(0, MAX_HISTORY_CHARS)
+    }))
+    .filter(item => item.content);
+}
+
+async function chooseTool(message, env, earlier) {
   try {
     const result = await env.AI.run(MODEL, {
       messages: [
@@ -460,7 +478,13 @@ async function chooseTool(message, env) {
 {"tool":"none"} för allt annat, även personliga frågor och frågor om ett bifogat dokument.
 Ta aldrig med namn, lösenord eller andra personuppgifter om användaren i sökfrågan.`
         },
-        { role: "user", content: message.slice(0, 1000) }
+        // Bara dina egna tidigare meddelanden, aldrig Enzos svar
+        {
+          role: "user",
+          content: (earlier.length
+            ? `Mina tidigare meddelanden (bara som sammanhang):\n${earlier.join("\n")}\n\nMeddelandet att bedöma:\n`
+            : "") + message.slice(0, 1000)
+        }
       ],
       max_tokens: 200,
       chat_template_kwargs: { enable_thinking: false }
@@ -523,13 +547,18 @@ async function handleChat(body, env, user) {
 
   let extraContext = `\n\nAktuell tid i Sverige: ${await getCurrentTime()}`;
   let webResults = "";
+  const history = cleanHistory(body.history);
+  const earlier = history
+    .filter(item => item.role === "user")
+    .slice(-3)
+    .map(item => item.content.slice(0, 300));
   let notice = "";
   let query = "";
 
   if (/^(sök|googla|webbsök)(?=\s|:|$)/i.test(message)) {
     query = message.replace(/^(sök|googla|webbsök):?\s*/i, "").trim().slice(0, MAX_QUERY_CHARS);
   } else {
-    const choice = await chooseTool(message, env);
+    const choice = await chooseTool(message, env, earlier);
 
     if (choice.tool === "search") {
       query = choice.query;
@@ -594,6 +623,7 @@ ${extraContext}
 
   const messages = [
     { role: "system", content: systemPrompt },
+    ...history,
     { role: "user", content: userContent }
   ];
 
