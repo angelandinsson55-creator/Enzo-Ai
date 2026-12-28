@@ -76,19 +76,11 @@ export default {
         message: result.response || "Jag kunde inte skapa ett svar."
       });
 
-  
-} catch (error) {
-  return json({
-    name: "Enzo",
-    status: "error",
-    error: String(error?.message || error)
-  }, 500);
-}
-
+    } catch (error) {
       return json({
         name: "Enzo",
         status: "error",
-        error: "Enzo kunde inte skapa ett AI-svar. Kontrollera AI-inställningarna."
+        error: String(error?.message || error)
       }, 500);
     }
   }
