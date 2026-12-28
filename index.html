@@ -432,6 +432,8 @@
     let documentName = "";
     let readingFile = false;
     let sending = false;
+    // Samtalsminne: finns bara i den här fliken och töms vid utloggning eller omladdning
+    let chatHistory = [];
 
     if (window.pdfjsLib) {
       pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -475,6 +477,7 @@
 
     function showLogin() {
       sessionStorage.removeItem("enzo_session");
+      chatHistory = [];
       authPanel.style.display = "block";
       chatPanel.style.display = "none";
       logoutButton.style.display = "none";
@@ -737,8 +740,15 @@
       try {
         const result = await apiRequest({
           message,
-          documentText
+          documentText,
+          history: chatHistory
         }, true);
+
+        chatHistory.push(
+          { role: "user", content: message.slice(0, 4000) },
+          { role: "assistant", content: (result.reply || "").slice(0, 4000) }
+        );
+        chatHistory = chatHistory.slice(-12);
 
         loading.remove();
 
