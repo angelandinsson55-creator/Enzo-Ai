@@ -19,7 +19,7 @@ function categorizeMemory(text) {
 
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
-// ENZOS VERKTYGSBESKRIVNINGAR
+// ENZOS VERKTYG
 const enzoTools = [
   {
     type: "function",
@@ -29,11 +29,12 @@ const enzoTools = [
       parameters: {
         type: "object",
         properties: {
-          a: { type: "number" },
-          b: { type: "number" },
+          a: { type: "number", description: "Det första talet." },
+          b: { type: "number", description: "Det andra talet." },
           operation: {
             type: "string",
-            enum: ["add", "subtract", "multiply", "divide"]
+            enum: ["add", "subtract", "multiply", "divide"],
+            description: "Vilken beräkning som ska utföras."
           }
         },
         required: ["a", "b", "operation"]
@@ -47,8 +48,27 @@ const enzoTools = [
       description: "Hämtar aktuellt datum och tid i Sverige.",
       parameters: {
         type: "object",
-        properties: {},
-        required: []
+        properties: {}
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "web_search",
+      description:
+        "Söker på internet efter aktuell information. " +
+        "Använd när användaren frågar om aktuella händelser, " +
+        "fakta, företag, webbplatser eller information som kan ha ändrats.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Det som ska sökas efter på internet."
+          }
+        },
+        required: ["query"]
       }
     }
   }
@@ -74,18 +94,22 @@ const enzoToolHandlers = {
       case "add":
         result = a + b;
         break;
+
       case "subtract":
         result = a - b;
         break;
+
       case "multiply":
         result = a * b;
         break;
+
       case "divide":
         if (b === 0) {
           throw new Error("Det går inte att dividera med noll.");
         }
         result = a / b;
         break;
+
       default:
         throw new Error("Okänd beräkningsmetod.");
     }
@@ -109,11 +133,106 @@ const enzoToolHandlers = {
         timeStyle: "long"
       }).format(now)
     };
+  },
+
+  async web_search(args) {
+    const query = args?.query;
+
+    if (
+      typeof query !== "string" ||
+      !query.trim() ||
+      query.length > 500
+    ) {
+      throw new Error("Sökfrågan är ogiltig.");
+    }
+
+    const response = await fetch(
+      "https://api.firecrawl.dev/v2/search",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          query: query.trim(),
+          limit: 5
+        })
+      }
+    );
+
+    if (!response.ok) {
+      const errorText = await response.text();
+
+      console.error("Firecrawl search error:", {
+        status: response.status,
+        response: errorText.slice(0, 1000)
+      });
+
+      if (response.status === 429) {
+        throw new Error(
+          "Sökningens kostnadsfria gräns har nåtts. Försök igen senare."
+        );
+      }
+
+      throw new Error(
+        "Webbsökningen misslyckades. HTTP " + response.status
+      );
+    }
+
+    const payload = await response.json();
+
+    if (payload?.success === false) {
+      throw new Error("Söktjänsten kunde inte genomföra sökningen.");
+    }
+
+    const rawResults =
+      payload?.data?.web ||
+      payload?.data ||
+      payload?.web ||
+      [];
+
+    if (!Array.isArray(rawResults) || rawResults.length === 0) {
+      return {
+        query: query.trim(),
+        results: [],
+        message: "Sökningen gav inga resultat."
+      };
+    }
+
+    const results = rawResults.slice(0, 5).map(item => {
+      const metadata = item?.metadata || {};
+
+      return {
+        title: String(
+          item?.title ||
+          metadata?.title ||
+          "Utan titel"
+        ).slice(0, 300),
+
+        url: String(
+          item?.url ||
+          metadata?.sourceURL ||
+          ""
+        ).slice(0, 1000),
+
+        description: String(
+          item?.description ||
+          item?.snippet ||
+          item?.content ||
+          ""
+        ).slice(0, 1500)
+      };
+    });
+
+    return {
+      query: query.trim(),
+      results
+    };
   }
 };
 
 // UTFÖR ETT VERKTYG
-function executeEnzoTool(toolCall) {
+async function executeEnzoTool(toolCall) {
   const functionName = toolCall?.function?.name;
 
   console.log("ENZO TOOL CALLED:", functionName);
@@ -136,7 +255,7 @@ function executeEnzoTool(toolCall) {
     throw new Error("Kunde inte läsa verktygets argument.");
   }
 
-  return handler(args || {});
+  return await handler(args);
 }
 
 // HÄMTA AI-MEDDELANDE
@@ -199,7 +318,9 @@ export default {
     }
 
     if (request.method !== "POST") {
-      return json({ error: "Metoden stöds inte." }, 405);
+      return json({
+        error: "Metoden stöds inte."
+      }, 405);
     }
 
     try {
@@ -454,10 +575,12 @@ export default {
             "Du är tydlig, hjälpsam, naturlig och ärlig. " +
             "Använd tidigare meddelanden och relevanta sparade minnen. " +
             "Använd tillgängliga verktyg när de behövs. " +
-            "Använd kalkylatorn vid exakta matematiska beräkningar. " +
-            "Använd get_current_time när användaren frågar efter aktuellt datum eller klockslag. " +
-            "Använd aldrig din egen uppskattning när ett verktyg kan ge ett exakt svar. " +
-            "Hitta aldrig på resultat från verktyg. " +
+            "Använd calculate vid exakta matematiska beräkningar. " +
+            "Använd get_current_time vid frågor om aktuellt datum eller klockslag. " +
+            "Använd web_search när aktuell information eller extern fakta behövs. " +
+            "När du använder web_search ska du basera svaret på sökresultaten " +
+            "och ange relevanta källänkar med deras fullständiga URL. " +
+            "Hitta aldrig på sökresultat, fakta eller verktygsresultat. " +
             "Om ett verktyg misslyckas ska du vara ärlig om det. " +
             "Om användaren ber dig komma ihåg något och det har sparats, " +
             "bekräfta det. Hitta aldrig på att du har sparat information."
@@ -496,7 +619,7 @@ export default {
           let toolResponse;
 
           try {
-            const toolResult = executeEnzoTool(toolCall);
+            const toolResult = await executeEnzoTool(toolCall);
 
             toolResponse = {
               success: true,
