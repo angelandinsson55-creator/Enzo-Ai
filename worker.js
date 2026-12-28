@@ -7,46 +7,81 @@ export default {
       "Access-Control-Allow-Headers": "Content-Type"
     };
 
-    if (request.method === "OPTIONS") {
-      return new Response(null, {
+    const json = (data, status = 200) =>
+      Response.json(data, {
+        status,
         headers: corsHeaders
       });
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, { headers: corsHeaders });
     }
 
     if (request.method === "GET") {
-      return Response.json({
+      return json({
         name: "Enzo",
         status: "online",
         message: "Enzos backend fungerar."
-      }, { headers: corsHeaders });
+      });
     }
 
-    if (request.method === "POST") {
-      try {
-        const body = await request.json();
-        const userMessage = body.message;
+    if (request.method !== "POST") {
+      return json({ error: "Metoden stöds inte." }, 405);
+    }
 
-        if (!userMessage || typeof userMessage !== "string") {
-          return Response.json({
-            error: "Meddelandet saknas."
-          }, { status: 400, headers: corsHeaders });
-        }
+    try {
+      const body = await request.json();
+      const userMessage = body.message;
 
-        return Response.json({
-          name: "Enzo",
-          status: "received",
-          message: "Jag har tagit emot ditt meddelande: " + userMessage
-        }, { headers: corsHeaders });
-
-      } catch {
-        return Response.json({
-          error: "Kunde inte läsa meddelandet."
-        }, { status: 400, headers: corsHeaders });
+      if (
+        typeof userMessage !== "string" ||
+        !userMessage.trim()
+      ) {
+        return json({ error: "Skriv ett meddelande." }, 400);
       }
-    }
 
-    return Response.json({
-      error: "Metoden stöds inte."
-    }, { status: 405, headers: corsHeaders });
+      if (userMessage.length > 4000) {
+        return json({
+          error: "Meddelandet är för långt."
+        }, 400);
+      }
+
+      const result = await env.AI.run(
+        "@cf/google/gemma-4-26b-a4b-it",
+        {
+          messages: [
+            {
+              role: "system",
+              content:
+                "Du är Enzo, en självständig AI-assistent. " +
+                "Du svarar på svenska om användaren inte ber om annat. " +
+                "Var tydlig, hjälpsam, naturlig och ärlig. " +
+                "Hitta aldrig på fakta eller påstå att du utfört något " +
+                "som du inte har gjort."
+            },
+            {
+              role: "user",
+              content: userMessage.trim()
+            }
+          ],
+          chat_template_kwargs: {
+            enable_thinking: false
+          }
+        }
+      );
+
+      return json({
+        name: "Enzo",
+        status: "success",
+        message: result.response || "Jag kunde inte skapa ett svar."
+      });
+
+    } catch (error) {
+      return json({
+        name: "Enzo",
+        status: "error",
+        error: "Enzo kunde inte skapa ett AI-svar. Kontrollera AI-inställningarna."
+      }, 500);
+    }
   }
 };
