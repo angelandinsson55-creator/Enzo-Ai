@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="sv">
 <head>
@@ -11,18 +10,23 @@
   <style>
     * { box-sizing: border-box; }
 
+    :root {
+      color-scheme: dark;
+    }
+
     body {
       margin: 0;
-      background: #101512;
-      color: #e8eee9;
-      font-family: Arial, sans-serif;
       min-height: 100vh;
+      background: radial-gradient(ellipse at 50% 0%, #211238 0%, #090b16 55%, #060810 100%);
+      color: #e9e9ff;
+      font-family: system-ui, sans-serif;
     }
 
     header {
       height: 68px;
-      background: #151d18;
-      border-bottom: 1px solid #29352d;
+      background: #101020e8;
+      border-bottom: 1px solid #413064;
+      box-shadow: 0 0 30px #a855f71a;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -30,13 +34,23 @@
     }
 
     .logo {
-      color: #9ab69e;
+      color: #d7b5ff;
       font-size: 23px;
       font-weight: bold;
+      letter-spacing: 4px;
+      text-transform: uppercase;
+      text-shadow: 0 0 18px #a855f7;
+    }
+
+    .logo::before {
+      content: '◈';
+      color: #55e8ff;
+      margin-right: 12px;
+      text-shadow: 0 0 15px #55e8ff;
     }
 
     .status {
-      color: #8eaa94;
+      color: #a4a8c7;
       font-size: 13px;
     }
 
@@ -49,16 +63,17 @@
     #authPanel {
       max-width: 420px;
       margin: 65px auto;
-      background: #151d18;
-      border: 1px solid #29352d;
-      border-radius: 14px;
+      background: #111326e8;
+      border: 1px solid #47356d;
+      box-shadow: 0 0 35px #a855f715;
+      border-radius: 18px;
       padding: 26px;
     }
 
     h1 {
       font-size: 25px;
       margin-top: 0;
-      color: #b6cbb9;
+      color: #e0c9ff;
     }
 
     input, textarea, button {
@@ -69,14 +84,23 @@
       width: 100%;
       padding: 13px;
       margin: 8px 0;
-      background: #0e1410;
+      background: #090b18;
       color: white;
-      border: 1px solid #344238;
+      border: 1px solid #40365f;
       border-radius: 8px;
     }
 
     button {
       cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      filter: brightness(1.2);
+    }
+
+    button:disabled {
+      opacity: .55;
+      cursor: wait;
     }
 
     .primary {
@@ -85,21 +109,23 @@
       margin-top: 12px;
       border: 0;
       border-radius: 8px;
-      background: #78977e;
-      color: #101512;
+      background: linear-gradient(110deg, #b879ff, #65e6fa);
+      color: #090b16;
       font-weight: bold;
+      box-shadow: 0 0 18px #a855f733;
+      transition: filter .2s, transform .2s;
     }
 
     .secondary {
       background: transparent;
-      border: 1px solid #526657;
-      color: #b8cbbb;
+      border: 1px solid #544178;
+      color: #d3baff;
       padding: 9px 13px;
       border-radius: 8px;
     }
 
     .muted {
-      color: #9aa79d;
+      color: #a4a8c7;
       font-size: 13px;
       line-height: 1.5;
     }
@@ -122,8 +148,9 @@
     }
 
     .message {
-      background: #19221c;
-      border: 1px solid #29372e;
+      background: #13162a;
+      border: 1px solid #35304e;
+      border-left: 2px solid #b879ff;
       border-radius: 12px;
       padding: 15px;
       margin: 12px 0;
@@ -133,31 +160,38 @@
     }
 
     .message.user {
-      background: #202c23;
-      border-color: #3a4b3d;
+      background: #10232e;
+      border-color: #24515e;
+      border-left: 2px solid #55e8ff;
     }
 
     .message-label {
-      color: #9ab69e;
+      color: #c99aff;
       font-size: 12px;
       font-weight: bold;
       margin-bottom: 7px;
+      letter-spacing: 2px;
+    }
+
+    .message.user .message-label {
+      color: #72eaff;
     }
 
     .copy-button {
       margin-top: 10px;
       background: transparent;
-      border: 1px solid #526657;
-      color: #b8cbbb;
+      border: 1px solid #544178;
+      color: #d3baff;
       border-radius: 6px;
       padding: 6px 10px;
       font-size: 12px;
     }
 
     .composer {
-      background: #151d18;
-      border: 1px solid #29352d;
-      border-radius: 12px;
+      background: #111326e8;
+      border: 1px solid #47356d;
+      box-shadow: 0 0 35px #a855f715;
+      border-radius: 18px;
       padding: 12px;
     }
 
@@ -178,29 +212,29 @@
       align-items: center;
       gap: 10px;
       flex-wrap: wrap;
-      border-top: 1px solid #29352d;
+      border-top: 1px solid #35304e;
       padding-top: 10px;
     }
 
     #fileInput {
       display: block;
       max-width: 100%;
-      color: #b8cbbb;
+      color: #a7eaff;
       font-size: 13px;
     }
 
     .file-label {
       display: inline-block;
       padding: 9px 12px;
-      border: 1px solid #526657;
+      border: 1px solid #544178;
       border-radius: 8px;
-      color: #b8cbbb;
+      color: #d3baff;
       cursor: pointer;
       font-size: 13px;
     }
 
     #fileStatus {
-      color: #9ab69e;
+      color: #a7eaff;
       font-size: 12px;
       margin-top: 8px;
     }
@@ -216,6 +250,62 @@
       display: flex;
       align-items: center;
       gap: 10px;
+    }
+
+    #switchAuth {
+      color: #c99aff !important;
+    }
+
+    .enzo-core {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 12px;
+      border-radius: 50%;
+      border: 2px solid #b879ff;
+      background: radial-gradient(
+        circle,
+        #d9c4ff 0%,
+        #8c45ef 20%,
+        #19233c 48%,
+        #080b18 70%
+      );
+      box-shadow: 0 0 22px #a855f780,
+                  inset 0 0 12px #55e8ff;
+      position: relative;
+    }
+
+    .enzo-core::after {
+      content: '';
+      position: absolute;
+      inset: -7px;
+      border: 1px dashed #55e8ff;
+      border-radius: 50%;
+      animation: enzo-spin 12s linear infinite;
+    }
+
+    #chatPanel:has(#sendButton:disabled) .enzo-core {
+      animation: enzo-pulse 1.1s ease-in-out infinite alternate;
+    }
+
+    @keyframes enzo-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @keyframes enzo-pulse {
+      to {
+        box-shadow: 0 0 40px #55e8ff,
+                    inset 0 0 20px #b879ff;
+        transform: scale(1.08);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .enzo-core,
+      .enzo-core::after {
+        animation: none !important;
+      }
     }
 
     @media (max-width: 600px) {
@@ -273,13 +363,15 @@
 
       <p class="muted" style="margin-top:17px">
         <span id="switchText">Har du inte skapat kontot än?</span>
-        <a href="#" id="switchAuth" style="color:#9ab69e">Registrera konto</a>
+        <a href="#" id="switchAuth">Registrera konto</a>
       </p>
 
       <div id="authError"></div>
     </section>
 
     <section id="chatPanel">
+      <div class="enzo-core" aria-hidden="true"></div>
+
       <div id="messages">
         <div class="message">
           <div class="message-label">ENZO</div>
@@ -530,7 +622,11 @@
     async function readFile(file) {
       documentText = "";
       documentName = "";
-      if (!file) throw new Error("Ingen fil valdes.");
+
+      if (!file) {
+        throw new Error("Ingen fil valdes.");
+      }
+
       fileStatus.textContent = "Läser: " + file.name + "...";
 
       if (file.size > 5 * 1024 * 1024) {
@@ -548,15 +644,21 @@
         }
 
         const buffer = await file.arrayBuffer();
+
         const pdf = await pdfjsLib.getDocument({
           data: new Uint8Array(buffer)
         }).promise;
 
         const pages = [];
 
-        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        for (
+          let pageNumber = 1;
+          pageNumber <= pdf.numPages;
+          pageNumber++
+        ) {
           const page = await pdf.getPage(pageNumber);
           const content = await page.getTextContent();
+
           pages.push(
             content.items.map(item => item.str).join(" ")
           );
@@ -567,19 +669,27 @@
         throw new Error("Välj en PDF- eller TXT-fil.");
       }
 
-      if (!text.trim()) throw new Error("Ingen läsbar text hittades i filen.");
+      if (!text.trim()) {
+        throw new Error("Ingen läsbar text hittades i filen.");
+      }
+
       documentText = text.slice(0, 20000);
       documentName = file.name;
+
       fileStatus.textContent =
-        "Laddad: " + file.name + " (" + documentText.length + " tecken)";
+        "Laddad: " + file.name +
+        " (" + documentText.length + " tecken)";
     }
 
     fileInput.addEventListener("change", async () => {
       if (readingFile || sending) return;
+
       const file = fileInput.files[0];
+
       readingFile = true;
       sendButton.disabled = true;
       fileInput.disabled = true;
+
       try {
         await readFile(file);
       } catch (error) {
@@ -598,11 +708,14 @@
       const message = messageInput.value.trim();
 
       if (!message || readingFile || sending) return;
+
       sending = true;
       fileInput.disabled = true;
 
       addMessage(
-        documentName ? message + "\n[Dokument: " + documentName + "]" : message,
+        documentName
+          ? message + "\n[Dokument: " + documentName + "]"
+          : message,
         "user"
       );
 
@@ -610,7 +723,10 @@
       sendButton.disabled = true;
       sendButton.textContent = "Vänta...";
 
-      const loading = addMessage("Enzo arbetar...", "assistant");
+      const loading = addMessage(
+        "Enzo arbetar...",
+        "assistant"
+      );
 
       try {
         const result = await apiRequest({
@@ -619,12 +735,17 @@
         }, true);
 
         loading.remove();
-        addMessage(result.reply || "Enzo gav inget svar.", "assistant");
+
+        addMessage(
+          result.reply || "Enzo gav inget svar.",
+          "assistant"
+        );
 
         documentText = "";
         documentName = "";
         fileInput.value = "";
         fileStatus.textContent = "";
+
       } catch (error) {
         loading.remove();
         addMessage(error.message, "assistant");
