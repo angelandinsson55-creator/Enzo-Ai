@@ -3,21 +3,21 @@ function categorizeMemory(text) {
   const value = text.toLowerCase();
 
   if (
-    /projekt|bygger|bygga|utvecklar|utveckla|hemsida|app|företag/.test(value)
-  ) {
-    return "project";
-  }
-
-  if (
     /gillar|föredrar|tycker om|älskar|ogillar|vill helst/.test(value)
   ) {
     return "preference";
   }
 
   if (
-    /mål|planerar|planerar att|vill uppnå|framtidsplan/.test(value)
+    /mål|planerar|vill uppnå|framtidsplan/.test(value)
   ) {
     return "goal";
+  }
+
+  if (
+    /projekt|bygger|bygga|utvecklar|utveckla|hemsida|app|företag/.test(value)
+  ) {
+    return "project";
   }
 
   return "personal";
