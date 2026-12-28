@@ -1,7 +1,7 @@
 
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const OWNER_USERNAME = "Twitchkungen009";
-const PASSWORD_ITERATIONS = 600000;
+const PASSWORD_ITERATIONS = 100000;
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
 const ALLOWED_ORIGIN = "https://angelandinsson55-creator.github.io";
 
