@@ -510,13 +510,14 @@ export default {
         }, 200, request);
       }
 
-      const result = await handleChat(body, env, user);
+    const result = await handleChat(body, env, user);
       return json(result, result.error ? 400 : 200, request);
 
     } catch (error) {
+      console.error("ENZO SERVER ERROR:", error?.name, error?.message);
+
       return json({
-        error: "Ett serverfel uppstod.",
-        details: String(error?.message || error)
+        error: "Ett serverfel uppstod."
       }, 500, request);
     }
   }
