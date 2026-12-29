@@ -20,6 +20,15 @@ const AGENT_MAX_PER_DAY = 25;          // stora uppdrag med självgranskning
 const TASK_TIME_BUDGET_MS = 100000;
 const NO_ANSWER = "Jag kunde inte skapa ett svar just nu.";
 const SEARCH_MAX_PER_DAY = 30;
+// Fas 3.1: konservativ kreditbudget, rullande perioder (inte fakturaperioder).
+const BUDGET_DAY_SECONDS = 86400;
+const BUDGET_PERIOD_SECONDS = 31 * BUDGET_DAY_SECONDS;
+const BUDGET_DAY_MAX = 30;
+const BUDGET_PERIOD_MAX = 900;
+const CREDIT_RESERVE = 100;
+const SEARCH_CREDIT_ESTIMATE = 2;
+const SCRAPE_CREDIT_ESTIMATE = 2; // säkerhetsmarginal, vanlig sidläsning kostar normalt 1
+
 // Fas 3: läs bara ett fåtal publika sidor och bevara sökgränsen.
 const MAX_SCRAPES_PER_TASK = 3;
 const SCRAPE_MAX_PER_DAY = 6;
@@ -587,7 +596,7 @@ function targetedQuery(query, site) {
 // Varje sökförsök (även komplettering) räknas mot den gamla 30-gränsen.
 // Kompletteringen grundas på planens källa och om den saknas, inte på
 // instruktioner eller länkar som hittas i webbsidornas text.
-async function runSearch(search, env, started) {
+async function runSearch(search, env, started, budget) {
   const site = preferredSite(search.query, search.site);
   const primary = targetedQuery(search.query, site);
   const fallback = search.fallback || (primary !== search.query ? search.query : "");
@@ -599,6 +608,7 @@ async function runSearch(search, env, started) {
       limit = true;
       break;
     }
+    if (!(await reserveResearchCredits(env, budget, "search"))) break;
     queries.push(query);
     const result = await webSearch(query, env, started);
     records.push(...result.records);
@@ -654,12 +664,107 @@ async function creditBalance(env, started) {
   return typeof credits === "number" && Number.isFinite(credits) && credits >= 0 ? credits : null;
 }
 
-async function scrapeRecord(record, env, started) {
+// Lokal budget gäller alla Enzos forskningsuppdrag, även samtidiga anrop.
+// Belopp reserveras före API-anrop och återbetalas inte vid osäkra fel.
+function budgetLimits(env) {
+  function limit(value, ceiling) {
+    if (value === undefined || value === null || value === "") return ceiling;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 ? Math.min(n, ceiling) : 0;
+  }
+  return { day: limit(env.ENZO_CREDIT_DAY, BUDGET_DAY_MAX),
+    period: limit(env.ENZO_CREDIT_31D, BUDGET_PERIOD_MAX) };
+}
+
+async function ensureCreditLedger(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS research_credit_reservations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,
+    credits INTEGER NOT NULL, kind TEXT NOT NULL
+  )`).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS research_credit_time ON research_credit_reservations(created_at)").run();
+  const cutoff = Math.floor(Date.now() / 1000) - BUDGET_PERIOD_SECONDS;
+  await env.DB.prepare("DELETE FROM research_credit_reservations WHERE created_at <= ?").bind(cutoff).run();
+}
+
+async function creditTotals(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const row = await env.DB.prepare(`SELECT
+    COALESCE(SUM(CASE WHEN created_at > ? THEN credits ELSE 0 END), 0) AS day,
+    COALESCE(SUM(credits), 0) AS period
+    FROM research_credit_reservations WHERE created_at > ?`)
+    .bind(now - BUDGET_DAY_SECONDS, now - BUDGET_PERIOD_SECONDS).first();
+  return { day: Number(row?.day || 0), period: Number(row?.period || 0) };
+}
+
+async function prepareResearchBudget(env, started) {
+  await ensureCreditLedger(env);
+  const balance = await creditBalance(env, started);
+  return { limits: budgetLimits(env), balance, reserved: 0, reason: "" };
+}
+
+async function reserveResearchCredits(env, budget, kind) {
+  const cost = kind === "search" ? SEARCH_CREDIT_ESTIMATE : SCRAPE_CREDIT_ESTIMATE;
+  if (!budget || budget.balance === null) {
+    if (budget) budget.reason = "balanceUnknown";
+    return false;
+  }
+  // Extra marginal för andra samtidiga Enzo-uppdrag. Extern förbrukning,
+  // ändrade leverantörspriser och fördröjd saldorapportering kan inte garanteras.
+  if (budget.balance - budget.reserved - cost < CREDIT_RESERVE + BUDGET_DAY_MAX) {
+    budget.reason = "reserve";
+    return false;
+  }
+  // Lägg undan i uppdragets saldo innan await så parallella grenar inte
+  // kan använda samma lokala utrymme. D1 avgör den gemensamma budgeten atomärt.
+  budget.reserved += cost;
+  const now = Math.floor(Date.now() / 1000);
+  let result;
+  try {
+    result = await env.DB.prepare(`INSERT INTO research_credit_reservations (created_at, credits, kind)
+      SELECT ?, ?, ? WHERE
+      (SELECT COALESCE(SUM(credits), 0) FROM research_credit_reservations WHERE created_at > ?) + ? <= ?
+      AND (SELECT COALESCE(SUM(credits), 0) FROM research_credit_reservations WHERE created_at > ?) + ? <= ?`)
+      .bind(now, cost, kind, now - BUDGET_DAY_SECONDS, cost, budget.limits.day,
+        now - BUDGET_PERIOD_SECONDS, cost, budget.limits.period).run();
+  } catch {
+    // Vid okänt databasresultat görs inget API-anrop. Ingen automatisk återbetalning.
+    budget.reason = "ledgerError";
+    return false;
+  }
+  if (result.meta.changes !== 1) {
+    budget.reserved -= cost;
+    budget.reason = "localLimit";
+    return false;
+  }
+  return true;
+}
+
+function budgetWarning(reason) {
+  return ({ balanceUnknown: "Firecrawls saldo kunde inte kontrolleras. Nya webbanrop stoppades.",
+    reserve: "Skyddad kreditreserv: nya webbanrop stoppades.",
+    localLimit: "Enzos dygns- eller 31-dagarsbudget är nådd. Nya webbanrop stoppades.",
+    ledgerError: "Kreditbudgeten kunde inte registreras säkert. Nya webbanrop stoppades." })[reason] || "";
+}
+
+async function budgetStatus(env, started) {
+  await ensureCreditLedger(env);
+  const [totals, balance] = await Promise.all([creditTotals(env), creditBalance(env, started)]);
+  const limits = budgetLimits(env);
+  return `Kreditbudget (reserverade uppskattningar, inte Firecrawls faktiska debitering):\n` +
+    `Senaste 24 timmar: ${totals.day} / ${limits.day} krediter.\n` +
+    `Senaste 31 dagar: ${totals.period} / ${limits.period} krediter.\n` +
+    `Firecrawls rapporterade saldo: ${balance === null ? "kunde inte kontrolleras" : balance + " krediter"}.\n` +
+    `Skyddad reserv: ${CREDIT_RESERVE} krediter, plus ${BUDGET_DAY_MAX} i säkerhetsmarginal.\n` +
+    `Tidigare förbrukning före budgetuppdateringen ingår inte i Enzos lokala räknare.`;
+}
+
+async function scrapeRecord(record, env, started, budget) {
   const target = scrapeTarget(record.url);
   if (!target) return "blocked";
   const timeout = Math.min(14000, timeLeft(started, 28000));
   if (timeout < 2000) return "time";
   if (!(await allow(env, "scrape:day", SCRAPE_MAX_PER_DAY, 24 * 60 * 60))) return "limit";
+  if (!(await reserveResearchCredits(env, budget, "scrape"))) return "budget";
   const result = await firecrawlRequest("/scrape", env, {
     url: target.href,
     formats: ["markdown"],
@@ -691,7 +796,7 @@ async function scrapeRecord(record, env, started) {
   return "ok";
 }
 
-async function enrichRecords(records, env, started) {
+async function enrichRecords(records, env, started, budget) {
   // Läs högst en träff per officiell domän, först i den balanserade ordningen.
   const seen = new Set();
   const candidates = records.filter(record => {
@@ -701,17 +806,12 @@ async function enrichRecords(records, env, started) {
   }).slice(0, MAX_SCRAPES_PER_TASK);
   if (!candidates.length) return { count: 0, reason: "noEligible" };
   if (timeLeft(started, 30000) < 2000) return { count: 0, reason: "time" };
-  // Om saldo inte kan kontrolleras, fortsätt med sökutdrag som tidigare.
-  // Reservera en konservativ marginal; detta är inte ett atomärt kostnadstak.
-  const balance = await creditBalance(env, started);
-  if (balance === null) return { count: 0, reason: "balanceUnknown" };
-  const allowed = candidates.slice(0, Math.min(candidates.length, Math.floor(balance / 2)));
-  if (!allowed.length) return { count: 0, reason: "credits" };
-  const results = await Promise.all(allowed.map(record => scrapeRecord(record, env, started)));
+  // Kontrollera budgeten före varje läsning, även vid parallella uppdrag.
+  const results = await Promise.all(candidates.map(record => scrapeRecord(record, env, started, budget)));
   return {
     count: results.filter(result => result === "ok").length,
     reason: results.includes("limit") ? "limit" : results.includes("credits") ? "credits" :
-      results.some(result => result !== "ok") || allowed.length < candidates.length ? "partial" : ""
+      results.some(result => result !== "ok") ? "partial" : ""
   };
 }
 
@@ -782,7 +882,7 @@ function cleanHistory(history) {
       // Tidigare käll-ID:n gäller inte för den aktuella förfrågan.
       content: (item.role === "assistant"
         ? item.content
-          .replace(/^(?:(?:📋|🔎|⚠️|📄)[^\n]*\n)+\n/u, "")
+          .replace(/^(?:(?:📋|🔎|⚠️|📄|💳)[^\n]*\n)+\n/u, "")
           .split(/\n\nKällunderlag \(kontrollera|\n\nKällor \(sökträffar\):/)[0]
           .replace(/\[K\d+\]/gi, "[tidigare källhänvisning]")
         : item.content).slice(0, MAX_HISTORY_CHARS)
@@ -940,6 +1040,10 @@ async function handleChat(body, env, user) {
     };
   }
 
+  if (/^(visa (min )?kreditbudget|kreditbudget|visa kreditförbrukning)[.!?]?$/i.test(message)) {
+    return { reply: await budgetStatus(env, started) };
+  }
+
   const history = cleanHistory(body.history);
   const earlier = history
     .filter(item => item.role === "user")
@@ -989,11 +1093,12 @@ async function handleChat(body, env, user) {
   }
 
   // 2. Research: strukturerade träffar, begränsad komplettering och sidläsning.
-  const outcomes = await Promise.all(plan.searches.map(search => runSearch(search, env, started)));
+  const budget = plan.searches.length ? await prepareResearchBudget(env, started) : null;
+  const outcomes = await Promise.all(plan.searches.map(search => runSearch(search, env, started, budget)));
   const records = balancedRecords(outcomes);
   const attemptedQueries = outcomes.flatMap(outcome => outcome.queries);
   const foundSearches = outcomes.filter(outcome => outcome.records.length);
-  const enriched = records.length ? await enrichRecords(records, env, started) : { count: 0 };
+  const enriched = records.length ? await enrichRecords(records, env, started, budget) : { count: 0 };
   const webResults = evidenceText(records);
 
   let extraContext = `\n\nAktuell tid i Sverige: ${await getCurrentTime()}`;
@@ -1025,10 +1130,18 @@ async function handleChat(body, env, user) {
   } else if (["credits", "partial", "time"].includes(enriched.reason)) {
     notices.push("⚠️ Några sidtexter kunde inte hämtas inom kredit-, säkerhets- eller tidsgränserna.");
   }
+  if (budget) {
+    notices.push(`💳 Reserverad kreditbudget för uppdraget: ${budget.reserved} krediter (uppskattning).`);
+    const warning = budgetWarning(budget.reason);
+    if (warning) {
+      notices.push("⚠️ " + warning);
+      extraContext += "\nKreditbudgeten begränsade webbresearch. Säg tydligt vilka uppgifter som saknas; gissa inte.";
+    }
+  }
   if (plan.searches.length) {
     console.log("ENZO RESEARCH:", JSON.stringify({
       requested: plan.searches.length, searches: attemptedQueries.length,
-      sources: records.length, pages: enriched.count,
+      sources: records.length, pages: enriched.count, reservedCredits: budget?.reserved || 0,
       missingPreferred: outcomes.some(o => o.missingPreferred)
     }));
   }
@@ -1270,3 +1383,7 @@ export default {
     }
   }
 };
+
+
+
+Svaret är klart
