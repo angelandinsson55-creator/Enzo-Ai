@@ -310,14 +310,6 @@ async function logoutAccount(request, env) {
   return { success: true };
 }
 
-async function getMemories(env) {
-  const result = await env.DB.prepare(
-    "SELECT id, content, category FROM memories ORDER BY id DESC LIMIT 50"
-  ).all();
-
-  return result.results || [];
-}
-
 function categorizeMemory(value) {
   const text = value.toLowerCase();
 
@@ -336,12 +328,102 @@ function categorizeMemory(value) {
   return "personal";
 }
 
-async function saveMemory(value, env) {
-  const category = categorizeMemory(value);
+// ===== Minnessystem =====
+// Nya tabeller bredvid "memories". Den gamla tabellen ändras aldrig.
+async function ensureMemoryTables(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS memory_meta_v1 (memory_id INTEGER PRIMARY KEY, kind TEXT, source TEXT, reason TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS memory_settings_v1 (id INTEGER PRIMARY KEY, auto_save INTEGER NOT NULL)").run();
+}
 
-  await env.DB.prepare(
-    "INSERT INTO memories (content, category) VALUES (?, ?)"
-  ).bind(value, category).run();
+const SECRET = /lösenord|password|api.?nyckel|api.?key|token|pinkod|cvv|\bsk-[a-z0-9]/i;
+const SENSITIVE = /personnummer|\d{6}[- ]?\d{4}|diagnos|sjuk|medicin|depress|ångest|religion|politisk|sexuell|lön\b|skuld|bankkonto|kortnummer|adress|bor på|telefon|\d{4}[ -]?\d{4}[ -]?\d{4}/i;
+const TEMPORARY = /\b(idag|ikväll|imorgon|just nu|den här veckan|denna vecka|tillfälligt)\b/i;
+
+function words(text) {
+  return new Set(String(text).toLowerCase().match(/[\p{L}\d]{2,}/gu) || []);
+}
+
+function similarity(a, b) {
+  const x = words(a), y = words(b);
+  const shared = [...x].filter(v => y.has(v)).length;
+  return shared / (x.size + y.size - shared || 1);
+}
+
+async function allMemories(env) {
+  await ensureMemoryTables(env);
+  const result = await env.DB.prepare("SELECT m.id, m.content, m.category, x.kind, x.source, x.reason, x.created_at, x.updated_at, x.expires_at FROM memories m LEFT JOIN memory_meta_v1 x ON x.memory_id = m.id ORDER BY m.id DESC LIMIT 500").all();
+  return result.results || [];
+}
+
+async function getMemories(env, message) {
+  const now = Math.floor(Date.now() / 1000);
+  const query = words(message);
+  return (await allMemories(env))
+    .filter(m => !m.expires_at || m.expires_at > now)
+    .map(m => ({ ...m, score: [...words(m.content)].filter(v => v.length > 3 && query.has(v)).length * 3 + (m.category === "preference" ? 2 : 0) }))
+    .sort((a, b) => b.score - a.score || b.id - a.id)
+    .slice(0, 20);
+}
+
+// Enda vägen för att spara eller ändra ett minne
+async function storeMemory(env, { id, content, category, kind, approved, source, reason }) {
+  const text = String(content || "").trim();
+  if (!text || text.length > MAX_MEMORY_CHARS) return { error: `Minnet måste vara 1–${MAX_MEMORY_CHARS} tecken.` };
+  if (SECRET.test(text)) return { error: "Lösenord och nycklar sparas aldrig." };
+
+  const list = await allMemories(env);
+  if (id && !list.some(m => m.id === id)) return { error: "Minnet finns inte." };
+
+  const others = list.filter(m => m.id !== id);
+  if (others.some(m => similarity(m.content, text) >= 0.85)) return { error: "Ett nästan likadant minne finns redan." };
+
+  const warnings = [];
+  if (SENSITIVE.test(text)) warnings.push("Uppgiften verkar känslig.");
+  const close = others.find(m => similarity(m.content, text) >= 0.5);
+  if (close) warnings.push(`Liknar eller säger emot minnet: "${close.content.slice(0, 150)}"`);
+  if (warnings.length && approved !== true) return { needsApproval: true, warnings };
+
+  const type = ["long", "temporary"].includes(kind) ? kind : TEMPORARY.test(text) ? "temporary" : "long";
+  const group = ["preference", "goal", "project", "personal"].includes(category) ? category : categorizeMemory(text);
+  const now = Math.floor(Date.now() / 1000);
+  const old = list.find(m => m.id === id);
+
+  if (id) {
+    await env.DB.prepare("UPDATE memories SET content = ?, category = ? WHERE id = ?").bind(text, group, id).run();
+  } else {
+    const result = await env.DB.prepare("INSERT INTO memories (content, category) VALUES (?, ?)").bind(text, group).run();
+    id = result.meta.last_row_id;
+  }
+
+  await env.DB.prepare("INSERT OR REPLACE INTO memory_meta_v1 VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, type, old ? old.source : source, old ? old.reason : reason, old ? old.created_at : now, now,
+      type === "temporary" ? now + 7 * 86400 : null).run();
+
+  return { success: true };
+}
+
+async function autoSaveEnabled(env) {
+  await ensureMemoryTables(env);
+  return (await env.DB.prepare("SELECT auto_save FROM memory_settings_v1 WHERE id = 1").first())?.auto_save === 1;
+}
+
+async function memoryAction(body, env) {
+  const id = Number.isSafeInteger(body.id) ? body.id : undefined;
+  await ensureMemoryTables(env);
+
+  if (body.action === "memory_save") {
+    return storeMemory(env, { ...body, id, source: "kontrollpanelen", reason: "Du lade till det" });
+  }
+  if (body.action === "memory_delete") {
+    if (!id) return { error: "Inget minne valt." };
+    await env.DB.prepare("DELETE FROM memories WHERE id = ?").bind(id).run();
+    await env.DB.prepare("DELETE FROM memory_meta_v1 WHERE memory_id = ?").bind(id).run();
+    return { success: true };
+  }
+  if (body.action === "memory_auto") {
+    await env.DB.prepare("INSERT OR REPLACE INTO memory_settings_v1 VALUES (1, ?)").bind(body.enabled === true ? 1 : 0).run();
+  }
+  return { success: true, autoSave: await autoSaveEnabled(env), memories: await allMemories(env) };
 }
 
 async function getCurrentTime() {
@@ -1189,8 +1271,10 @@ async function handleChat(body, env, user) {
       return { reply: `Minnet är för långt (högst ${MAX_MEMORY_CHARS} tecken). Inget sparades.` };
     }
 
-    await saveMemory(memory, env);
-    return { reply: "Jag har sparat det i mitt minne." };
+    const approved = /^känsligt\s+/i.test(memory);
+    const saved = await storeMemory(env, { content: memory.replace(/^känsligt\s+/i, ""), approved, source: "chatten", reason: "Du skrev kom ihåg" });
+    if (saved.needsApproval) return { reply: `Inget sparat än. ${saved.warnings.join(" ")}\nGodkänn genom att skriva: kom ihåg: känsligt ${memory}` };
+    return { reply: saved.error || "Jag har sparat det i mitt minne." };
   }
 
   if (message.toLowerCase().startsWith("glöm:")) {
@@ -1374,7 +1458,14 @@ async function handleChat(body, env, user) {
     extraContext += "\n\nSkilj tydligt mellan fakta och antaganden, säg vad som är osäkert och motivera rekommendationer. Ägaren bestämmer. Du kan inte utföra externa förändringar.";
   }
 
-  const memories = await getMemories(env);
+  // Automatiskt sparande: av som standard, aldrig känsligt, bara dina egna ord
+  let memoryNote = "";
+  if (/^jag (gillar|föredrar|älskar|ogillar|heter|jobbar|studerar|bygger)\b[^?]{3,200}$/i.test(message) && await autoSaveEnabled(env)) {
+    const saved = await storeMemory(env, { content: message, source: "automatiskt", reason: "Påstående om dig i chatten" });
+    if (saved.success) memoryNote = "\n\n(Sparat i minnet. Du kan ta bort det under Minnen.)";
+  }
+
+  const memories = await getMemories(env, message);
   const memoryContext = memories.length
     ? memories.map(item => `- ${item.content}`).join("\n")
     : "Inga sparade minnen.";
@@ -1460,7 +1551,7 @@ ${extraContext}
   const finalAnswer = renderResearchAnswer(answer, records, notices, plan.searches.length > 0);
 
   return {
-    reply: (notices.length ? notices.join("\n") + "\n\n" : "") + finalAnswer
+    reply: (notices.length ? notices.join("\n") + "\n\n" : "") + finalAnswer + memoryNote
   };
 }
 
@@ -1561,6 +1652,12 @@ export default {
         return json({ error: "Gränsen för antal meddelanden är nådd. Försök senare." }, 429, request);
       }
 
+      if (["memory_list", "memory_save", "memory_delete", "memory_auto"].includes(body.action)) {
+        if (user.username !== OWNER_USERNAME) return json({ error: "Åtkomst nekad." }, 403, request);
+        const result = await memoryAction(body, env);
+        return json(result, result.error ? 400 : 200, request);
+      }
+
       if (body.action === "get_personality" || body.action === "set_personality") {
         if (user.username !== OWNER_USERNAME) {
           return json({ error: "Åtkomst nekad." }, 403, request);
@@ -1583,4 +1680,3 @@ export default {
     }
   }
 };
-
