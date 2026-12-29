@@ -147,3 +147,51 @@ test("budgetfrågor får serverns siffror", async () => {
   await t.send({ message: "hur många krediter har jag kvar?" });
   assert.match(t.ai.at(-1).messages[0].content, /777 krediter/);
 });
+
+const fil = text => `<<<FIL\n${text}\nFIL>>>`;
+
+test("fil: naturliga formuleringar ger utkast utan chattext", async () => {
+  for (const message of ["Kan du skapa en TXT-fil med en inköpslista?", "Jag vill ha en nedladdningsbar lista", "gör en textfil om Enzo", "Skriv ett brev och spara det som fil", "ge mig schemat som markdown", "kan jag få det här som en fil jag kan ladda ner: tre tips"]) {
+    const t = await setup({ answer: "Självklart!\n" + fil("Här är din lista:\nmjölk\nbröd\n\nHoppas det hjälper!") + "\nSäg till!" });
+    const r = await t.send({ message });
+    assert.equal(r.file?.content, "mjölk\nbröd", message);
+  }
+});
+
+test("fil: frågor om filer ger inget utkast", async () => {
+  for (const message of ["hur öppnar jag en txt-fil?", "vad är markdown?", "skapa inte någon fil", "skriv python-kod som läser en txtfil", "radera filen test.txt", "berätta om filmjölk"]) {
+    const t = await setup({ answer: "svar" });
+    assert.equal((await t.send({ message })).file, undefined, message);
+  }
+});
+
+test("fil: utan komplett innehåll skapas ingen fil", async () => {
+  for (const answer of ["Jag saknar filverktyg", "<<<FIL\nhalv", fil("a") + fil("b"), fil("x".repeat(20001)), fil("password: abcdefgh123456789")]) {
+    const t = await setup({ answer });
+    assert.equal((await t.send({ message: "skapa en txt-fil" })).file, undefined);
+  }
+});
+
+test("fil: säkra filnamn", async () => {
+  const names = async message => { const t = await setup({ answer: fil("x") }); return (await t.send({ message })).file.name; };
+  assert.equal(await names("skapa en txt-fil som heter ../../etc/passwd"), (await names("skapa en txt-fil")));
+  assert.equal(await names("skapa en txt-fil med namnet CON"), "fil-CON");
+  assert.equal(await names("skapa en txt-fil som heter Min <b>lista"), "Min blista");
+});
+
+test("fil: förra svaret sparas utan hälsning och utan AI-anrop", async () => {
+  const t = await setup();
+  const r = await t.send({ message: "spara det som en txt-fil", previousAnswer: "🔎 Sökte\n\nSjälvklart!\nRad 1\nRad 2\nVill du ha mer?" });
+  assert.equal(r.file.content, "Rad 1\nRad 2"); assert.equal(t.ai.length, 0);
+});
+
+test("fil: utkast lagras inte, biblioteket kräver inloggning och säkra värden", async () => {
+  const t = await setup({ answer: fil("x") });
+  await t.send({ message: "skapa en txt-fil" });
+  assert.equal((await t.send({ action: "file_list" })).files.length, 0);
+  assert.ok((await t.send({ action: "file_save", name: "../x", format: "txt", content: "a" })).error);
+  assert.ok((await t.send({ action: "file_save", name: "x", format: "html", content: "a" })).error);
+  assert.ok((await t.send({ action: "file_save", name: "x", format: "txt", content: "a" })).success);
+  t.logout();
+  assert.equal((await t.send({ action: "file_list" })).status, 401);
+});
