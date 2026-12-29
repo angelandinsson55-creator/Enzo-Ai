@@ -2457,6 +2457,127 @@ async function taskBatchCommand(body,env,user) {
   return runTaskBatch(match[2].toLowerCase(),Number(match[1]),env);
 }
 
+// ===== Fas 6.0: ägarens privata textfiler och kopior av godkända rapporter =====
+// Filer är data, aldrig verktygsinstruktioner. Inget skickas till modellen
+// eller webben av filåtgärderna. Inga publika filer, länkar eller servervägar.
+const ENZO_FILES_MAX = 50;
+const ENZO_FILE_MAX_CHARS = 20000;
+const ENZO_FILE_ACTIONS = ["file_list","file_get","file_save","file_archive","file_restore","file_delete","file_reports","file_report"];
+
+async function ensureFileTable(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS enzo_files_v1 (
+    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+    name TEXT NOT NULL, name_key TEXT NOT NULL, format TEXT NOT NULL CHECK(format IN ('txt','md')),
+    content TEXT NOT NULL, chars INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+    archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id,name_key,format)
+  )`).run();
+}
+
+function fileName(value) {
+  if(typeof value!=="string" || value.length>160) return null;
+  const name=value.normalize("NFC").trim().replace(/ +/g," ");
+  return /^[\p{L}\p{N}][\p{L}\p{N} _-]{0,79}$/u.test(name) ? name : null;
+}
+
+function looksLikeFileSecret(text) {
+  // Bara ett extra skydd mot uppenbara nycklar; INTE en heltäckande
+  // känslighetskontroll. Filpanelen varnar användaren även före sparande.
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~-]{16,}|\bsk-[A-Za-z0-9_-]{16,}|\b(?:api[_ -]?key|api[_ -]?nyckel|password|lösenord|setup[_ -]?key)\s*[:=]\s*["']?[A-Za-z0-9_!@#$%&.*-]{12,}/i.test(text);
+}
+
+async function ownerFile(env,user,id,includeContent=true) {
+  return env.DB.prepare(`SELECT id,name,format,chars,revision,archived,created_at,updated_at${includeContent?",content":""}
+    FROM enzo_files_v1 WHERE user_id=? AND id=?`).bind(user.id,id).first();
+}
+
+async function approvedReportCopy(env,id) {
+  if(typeof id!=="string" || !TASK_ID_PATTERN.test(id)) return {error:"Välj ett giltigt uppdrag."};
+  const snapshot=await taskReviewSnapshot(id.toLowerCase(),env);
+  if(!snapshot || snapshot.task.status!=="completed" || !snapshot.ready) return {error:"Endast slutförda uppdrag med ditt uttryckliga godkännande kan exporteras."};
+  const report=reviewRecord(snapshot.task.result);
+  const event=await env.DB.prepare("SELECT id FROM task_events_v1 WHERE task_id=? AND event_type='review_approved' LIMIT 1").bind(snapshot.task.id).first();
+  if(!event || report?.state!=="saved" || report.verdict!=="pass" || typeof report.approvedAt!=="string" ||
+      !Number.isFinite(Date.parse(report.approvedAt)) || report.fingerprint!==snapshot.fingerprint ||
+      !Array.isArray(report.findings) || report.findings.length!==snapshot.steps.length ||
+      !snapshot.steps.every(step=>report.findings.some(f=>f.number===step.number && f.status==="pass")) ||
+      !Array.isArray(report.limitations) || !Array.isArray(report.sources) || !Array.isArray(report.calculations) ||
+      typeof report.summary!=="string") return {error:"Den sparade rapporten kunde inte verifieras mot uppdragets godkända delresultat."};
+  const content="Kopia av godkänd slutrapport\nMål: "+snapshot.task.goal+"\nGodkänd: "+report.approvedAt+"\n\n"+renderTaskReview(snapshot.task,report);
+  if(content.length>ENZO_FILE_MAX_CHARS) return {error:"Rapporten är längre än filgränsen. Ingen text har kapats och ingen fil har sparats."};
+  return {success:true,draft:{name:"Slutrapport "+snapshot.task.id.slice(0,8),format:"txt",content}};
+}
+
+async function fileAction(body,env,user) {
+  if(user.username!==OWNER_USERNAME || !Number.isSafeInteger(user.id) || user.id<1) return {error:"Åtkomst nekad."};
+  const action=body.action;
+  if(!ENZO_FILE_ACTIONS.includes(action)) return {error:"Okänd filåtgärd."};
+  // Uppdragen tillhör det befintliga enda ägarkontot. Endast fasta,
+  // uttryckliga rapportåtgärder läser från uppdragstabellerna.
+  if(action==="file_reports"){
+    const rows=await env.DB.prepare("SELECT id,goal,updated_at FROM tasks_v1 WHERE status='completed' ORDER BY updated_at DESC,id DESC LIMIT 25").all();
+    return {success:true,reports:(rows.results||[]).map(r=>({id:r.id,goal:r.goal.slice(0,160),updated_at:r.updated_at}))};
+  }
+  if(action==="file_report") return approvedReportCopy(env,body.taskId);
+  await ensureFileTable(env);
+  if(action==="file_list") {
+    const rows=await env.DB.prepare("SELECT id,name,format,chars,revision,archived,created_at,updated_at FROM enzo_files_v1 WHERE user_id=? ORDER BY archived,updated_at DESC,id DESC LIMIT ?")
+      .bind(user.id,ENZO_FILES_MAX).all();
+    return {success:true,files:rows.results||[],maxFiles:ENZO_FILES_MAX,maxChars:ENZO_FILE_MAX_CHARS};
+  }
+  const creating=action==="file_save" && (body.id===undefined || body.id===null);
+  if(!creating && (typeof body.id!=="string" || !TASK_ID_PATTERN.test(body.id))) return {error:"Välj en giltig fil."};
+  const id=creating?crypto.randomUUID():body.id.toLowerCase();
+  if(action==="file_get") {
+    const file=await ownerFile(env,user,id);
+    return file?{success:true,file}:{error:"Filen finns inte."};
+  }
+  if(!creating && (!Number.isSafeInteger(body.revision) || body.revision<1)) return {error:"Läs in filen igen innan du ändrar den."};
+  if(action==="file_save") {
+    const name=fileName(body.name);
+    const format=body.format;
+    if(!name || !["txt","md"].includes(format)) return {error:"Ange ett filnamn på 1–80 tecken (bokstäver, siffror, mellanslag, bindestreck eller understreck) och välj TXT eller MD."};
+    const content=body.content;
+    if(typeof content!=="string" || !content.trim() || content.length>ENZO_FILE_MAX_CHARS || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(content)) return {error:"Filtexten måste innehålla 1–20 000 tecken och får inte innehålla binära kontrolltecken."};
+    if(looksLikeFileSecret(name+"\n"+content)) return {error:"Texten verkar innehålla en hemlig nyckel eller ett lösenord. Ingen fil sparades."};
+    const key=name.toLocaleLowerCase("sv-SE");
+    let result;
+    if(creating) {
+      // Atomär gräns och namnkollision även om två flikar sparar samtidigt.
+      result=await env.DB.prepare(`INSERT INTO enzo_files_v1(id,user_id,name,name_key,format,content,chars)
+        SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM enzo_files_v1 WHERE user_id=?)<?
+        AND NOT EXISTS (SELECT 1 FROM enzo_files_v1 WHERE user_id=? AND name_key=? AND format=?)`)
+        .bind(id,user.id,name,key,format,content,content.length,user.id,ENZO_FILES_MAX,user.id,key,format).run();
+      if(result.meta.changes!==1) return {error:"Filgränsen är nådd eller en fil med samma namn och format finns redan (även i arkivet). Ingen fil sparades."};
+    } else {
+      result=await env.DB.prepare(`UPDATE enzo_files_v1 SET name=?,name_key=?,format=?,content=?,chars=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND user_id=? AND archived=0 AND revision=?
+        AND NOT EXISTS(SELECT 1 FROM enzo_files_v1 AS other WHERE other.user_id=? AND other.name_key=? AND other.format=? AND other.id<>?)`)
+        .bind(name,key,format,content,content.length,id,user.id,body.revision,user.id,key,format,id).run();
+      if(result.meta.changes!==1) return {error:"Filen ändrades i en annan flik, är arkiverad, saknas eller namnet är upptaget. Ingen ändring sparades. Läs in filen igen."};
+    }
+    const file=await ownerFile(env,user,id);
+    if(!file || file.revision!==(creating?1:body.revision+1)) return {error:"Sparandet kunde inte bekräftas. Läs in fillistan."};
+    return {success:true,file};
+  }
+  if(action==="file_delete") {
+    if(body.confirm!==true) return {error:"Permanent radering kräver ett separat uttryckligt godkännande."};
+    const result=await env.DB.prepare("DELETE FROM enzo_files_v1 WHERE id=? AND user_id=? AND archived=1 AND revision=?").bind(id,user.id,body.revision).run();
+    return result.meta.changes===1?{success:true}:{error:"Filen saknas, ändrades eller är inte arkiverad. Ingenting raderades."};
+  }
+  if(action==="file_archive" || action==="file_restore") {
+    const archive=action==="file_archive"?1:0;
+    const result=await env.DB.prepare("UPDATE enzo_files_v1 SET archived=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND archived=? AND revision=?")
+      .bind(archive,id,user.id,1-archive,body.revision).run();
+    if(result.meta.changes!==1) return {error:"Filens status ändrades eller filen finns inte. Läs in filen igen."};
+    const file=await ownerFile(env,user,id);
+    if(!file || file.revision!==body.revision+1) return {error:"Ändringen kunde inte bekräftas. Läs in fillistan."};
+    return {success:true,file};
+  }
+  return {error:"Okänd filåtgärd."};
+}
+
 async function handleChat(body, env, user) {
   if (typeof body.message !== "string" || !body.message.trim()) {
     return { error: "Meddelandet är tomt." };
@@ -2889,7 +3010,8 @@ export default {
       await cleanRateTable(env);
 
       // Kontrollpanelen har en egen gräns och drar inte av chattkvoten
-      const panel = /^(memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
+      const isFileAction = typeof body.action==="string" && body.action.startsWith("file_");
+      const panel = isFileAction || /^(memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
 
       if (panel
         ? !(await allow(env, "panel:minute", 60, 60))
@@ -2913,6 +3035,12 @@ export default {
           ? await getPersonality(env, user)
           : await setPersonality(body, env, user);
         return json(result, result.error ? 400 : 200, request);
+      }
+
+      if (isFileAction) {
+        if (user.username !== OWNER_USERNAME) return json({error:"Åtkomst nekad."},403,request);
+        const result=await fileAction(body,env,user);
+        return json(result,result.error?400:200,request);
       }
 
       const batchResponse = await taskBatchCommand(body,env,user);
