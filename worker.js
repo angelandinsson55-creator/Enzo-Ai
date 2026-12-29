@@ -1463,6 +1463,84 @@ function taskRunFailed(message) {
   return { status: "failed", result: null, error: String(message).slice(0, 1000) };
 }
 
+// Fas 5.4.1: validera och rätta en plan högst en gång innan verktyg får köras.
+function validateTaskControl(control, task, step) {
+  if (!control || !["text", "research", "blocked"].includes(control.mode)) {
+    return { issue: "Inget giltigt JSON-svar med mode (text, research eller blocked)." };
+  }
+  // Ett stopp får aldrig bli ett automatiskt försök att få modellen att ändra beslut.
+  if (control.mode === "blocked") {
+    return { blocked: true, reason: typeof control.reason === "string" && control.reason.trim()
+      ? control.reason.trim() : "Steget ligger utanför utförarens tillåtna funktioner." };
+  }
+  // Utelämnade tomma fält är tillåtna; felaktiga fälttyper är det inte.
+  const queries = control.queries === undefined ? [] : control.queries;
+  const expressions = control.calculations === undefined ? [] : control.calculations;
+  if (!Array.isArray(queries)) return { issue: "queries måste vara en lista med textsträngar." };
+  if (!Array.isArray(expressions)) return { issue: "calculations måste vara en lista med matematiska uttryck." };
+  if (control.reason !== undefined && typeof control.reason !== "string") {
+    return { issue: "reason måste vara en textsträng." };
+  }
+  if (queries.length > TASK_RUN_MAX_SEARCHES) {
+    return { issue: "För många sökfrågor. Högst två är tillåtna. Slå ihop flera delteman i samma fråga." };
+  }
+  if (control.mode === "text" && queries.length) return { issue: "Textläge får inte innehålla sökfrågor. Välj research om externa källor behövs." };
+  if (control.mode === "research" && !queries.length) return { issue: "Researchläge kräver minst en sökfråga." };
+  const cleanQueries = [];
+  for (const raw of queries) {
+    if (typeof raw !== "string" || !raw.trim() || raw.length > MAX_QUERY_CHARS) {
+      return { issue: "Varje sökfråga måste vara en icke-tom textsträng på högst 300 tecken." };
+    }
+    const query = fixYear(raw.replace(/\s+/g, " ").trim(), task.goal + " " + step.instruction);
+    if (!query || query.length > MAX_QUERY_CHARS ||
+        SECRET.test(raw) || SENSITIVE.test(raw) || /https?:|@|\bsite:/i.test(raw) ||
+        SECRET.test(query) || SENSITIVE.test(query) || /https?:|@|\bsite:/i.test(query)) {
+      return { issue: "En sökfråga innehöll en blockerad term, länk, adress, sökoperator eller blev tom. Använd endast allmänna offentliga ämnesord utan personuppgifter eller hemligheter." };
+    }
+    if (!cleanQueries.includes(query)) cleanQueries.push(query);
+  }
+  if (control.mode === "research" && !cleanQueries.length) return { issue: "Inga användbara sökfrågor återstod." };
+  if (expressions.length > MAX_CALCS_PER_TASK || expressions.some(e => typeof e !== "string" || e.length > 100)) {
+    return { issue: "Högst tre matematiska uttryck på högst 100 tecken är tillåtna." };
+  }
+  const calculations = runCalculations(expressions);
+  if (calculations.length !== expressions.length) return { issue: "Minst ett matematiskt uttryck var ogiltigt. Använd bara kända tal och räknesymboler, eller lämna calculations tomt." };
+  return { mode: control.mode, queries: cleanQueries, calculations };
+}
+
+async function prepareTaskControl(task, step, env, started, input) {
+  const prompt = TASK_RUN_RULES + "\nDagens datum: " + todayIso() +
+    "\nAvgör vad just detta steg behöver. Svara bara med JSON: " +
+    '{"mode":"text","queries":[],"calculations":[],"reason":""}. ' +
+    'mode är text, research eller blocked. Välj research om uppgiften kräver externa eller aktuella fakta. ' +
+    'queries är en lista med 0–2 rena textsträngar. Research kräver 1–2. Textläge kräver []. ' +
+    'Vid jämförelse mellan två länder eller ämnen: använd en bred sökfråga per land eller ämne. ' +
+    'Samla flera delteman i samma fråga i stället för att skapa fler frågor. Inga URL:er, site:-operatorer, personuppgifter, konton eller nycklar. ' +
+    'Använd korta neutrala offentliga ämnesord. calculations ska normalt vara []; ange bara högst tre enkla matematiska uttryck när alla tal redan finns i uppdraget. ' +
+    'Vid olämpligt eller ogenomförbart steg, välj blocked, ange reason och lämna listorna tomma. Utför ingenting.';
+  const deadline = Math.min(started + TASK_TIME_BUDGET_MS - 35000, Date.now() + 30000);
+  let issue = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const timeout = Math.min(attempt === 0 ? 16000 : 14000, deadline - Date.now());
+    if (timeout < 1000) break;
+    // Återkoppla bara kodens fasta felbeskrivning. Skicka aldrig den ogiltiga
+    // modelltexten, misstänkta sökfrågor, minnen eller tidigare utkast på nytt.
+    const correction = attempt ? "\nKorrigera föregående planeringsfel: " + issue +
+      " Ge en ny komplett JSON-plan för samma steg. Behåll alla säkerhets- och verktygsgränser." : "";
+    const raw = await ask(env, [
+      { role: "system", content: prompt + correction },
+      { role: "user", content: input }
+    ], { maxTokens: 650, timeout });
+    const checked = validateTaskControl(taskRunJson(raw), task, step);
+    if (checked.blocked) return checked;
+    if (!checked.issue) return { ...checked, corrected: attempt > 0 };
+    issue = checked.issue;
+    // Ingen rå modelltext, sökfråga eller personuppgift loggas.
+    console.log("ENZO TASK PLAN VALIDATION:", JSON.stringify({ attempt: attempt + 1, issue }));
+  }
+  return { issue: issue || "Tidsgränsen för stegplanering nåddes." };
+}
+
 async function draftTaskStep(task, step, previous, env, started) {
   // Bara det av ägaren valda målet och steget får påverka sökplanen.
   // Tidigare modellutkast, minnen, historik och dokument får aldrig initiera verktyg.
@@ -1470,35 +1548,14 @@ async function draftTaskStep(task, step, previous, env, started) {
     return taskRunBlocked("Målet eller steget innehåller uppgifter som inte får skickas till planeraren. Skapa ett nytt uppdrag utan känsliga uppgifter.");
   }
   const input = JSON.stringify({ goal: task.goal, instruction: step.instruction });
-  const control = taskRunJson(await ask(env, [
-    { role: "system", content: TASK_RUN_RULES + "\nDagens datum: " + todayIso() +
-      "\nAvgör vad just detta steg behöver. Svara bara med JSON: " +
-      '{"mode":"text","queries":[],"calculations":[],"reason":""}. ' +
-      'mode är text, research eller blocked. Välj research om uppgiften kräver externa eller aktuella fakta. ' +
-      'Högst två offentliga, konkreta sökfrågor, utan länkar, personuppgifter, konton eller nycklar. ' +
-      'Calculations får vara högst tre matematiska uttryck där talen redan står i uppdraget; aldrig gissade tal. ' +
-      'Vid olämpligt eller ogenomförbart steg, välj blocked, ange reason och lämna listorna tomma. Utför ingenting.' },
-    { role: "user", content: input }
-  ], { maxTokens: 650, timeout: 18000 }));
-  if (!control || !["text", "research", "blocked"].includes(control.mode) ||
-      !Array.isArray(control.queries) || !Array.isArray(control.calculations) ||
-      typeof control.reason !== "string") return taskRunFailed("Stegplaneraren gav inget giltigt svar.");
-  if (control.mode === "blocked") return taskRunBlocked(control.reason || "Steget ligger utanför utförarens tillåtna funktioner.");
-  if (control.queries.length > TASK_RUN_MAX_SEARCHES ||
-      control.queries.some(q => typeof q !== "string" || !q.trim() || q.length > MAX_QUERY_CHARS ||
-        SECRET.test(q) || SENSITIVE.test(q) || /https?:|@|\bsite:/i.test(q)) ||
-      (control.mode === "text" && control.queries.length) ||
-      (control.mode === "research" && !control.queries.length) ||
-      control.calculations.length > MAX_CALCS_PER_TASK ||
-      control.calculations.some(e => typeof e !== "string" || e.length > 100)) {
-    return taskRunFailed("Stegplanen innehöll otillåtna eller ogiltiga verktygsparametrar.");
-  }
-  const calculations = runCalculations(control.calculations);
-  if (calculations.length !== control.calculations.length) return taskRunFailed("Minst ett matematiskt uttryck var ogiltigt.");
+  const control = await prepareTaskControl(task, step, env, started, input);
+  if (control.blocked) return taskRunBlocked(control.reason);
+  if (control.issue) return taskRunFailed("Stegplanen kunde inte godkännas: " + control.issue + " Ingen research eller deluppgift startades.");
+  const calculations = control.calculations;
   let records = [], notices = [];
+  if (control.corrected) notices.push("Stegplanen korrigerades automatiskt innan verktygen användes.");
   if (control.mode === "research") {
-    const queries = [...new Set(control.queries.map(q => fixYear(q.trim(), task.goal + " " + step.instruction)))].filter(Boolean);
-    if (!queries.length || queries.some(q => SECRET.test(q) || SENSITIVE.test(q))) return taskRunFailed("Inga säkra sökfrågor återstod.");
+    const queries = control.queries;
     const budget = prepareResearchBudget(env, started);
     const cache = await prepareResearchCache(env, false);
     const outcomes = [];
@@ -2113,3 +2170,7 @@ export default {
     }
   }
 };
+
+
+
+Svaret är klart
