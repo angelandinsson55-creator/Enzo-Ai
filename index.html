@@ -429,6 +429,38 @@
       #fileLibraryList { max-height:260px; }
       #fileEditorText { min-height:240px; }
     }
+    /* Fas 6.1 – kalender inom kontrollpanelens befintliga tema */
+    #calendarPanel { max-width:1060px; }
+    .cal-layout { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:20px; margin-top:16px; }
+    .cal-column { min-width:0; }
+    .cal-column h2 { font-size:16px; color:#e0c9ff; margin:14px 0 10px; }
+    .cal-nav { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; }
+    .cal-nav h2 { margin:0; font-size:17px; text-align:center; text-transform:capitalize; }
+    .cal-nav .secondary { padding:7px 12px; }
+    .cal-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; }
+    .cal-weekday { color:#a4a8c7; text-align:center; font-size:11px; padding:6px 0; }
+    .cal-day { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:2px; min-height:46px; padding:4px 1px; min-width:0; border-radius:8px; border:1px solid #35304e; color:#e9e9ff; background:#13162a; font-size:14px; }
+    .cal-day[aria-pressed="true"] { border-color:#55e8ff; background:#10232e; color:#72eaff; }
+    .cal-day[data-today="true"] { box-shadow:inset 0 -2px #a855f7; }
+    .cal-day-count { font-size:10px; color:#d3baff; }
+    .cal-summary { margin:12px 0; overflow-wrap:anywhere; }
+    .cal-list { max-height:260px; overflow:auto; }
+    .cal-entry { display:block; width:100%; min-width:0; text-align:left; background:#13162a; border:1px solid #35304e; border-radius:8px; color:#e9e9ff; padding:10px; margin:5px 0; overflow-wrap:anywhere; }
+    .cal-entry[aria-pressed="true"] { border-color:#55e8ff; }
+    .cal-entry .muted { display:block; margin-top:4px; font-size:12px; }
+    .cal-entry[data-overdue="true"] .muted { color:#f0a3a3; }
+    .cal-entry[data-done="true"] { color:#a4a8c7; }
+    .cal-form label { display:block; margin:10px 0 5px; }
+    .cal-form textarea { min-height:90px; resize:vertical; }
+    .cal-form .cal-done { display:flex; gap:8px; align-items:center; margin-top:12px; }
+    .cal-form .cal-done[hidden] { display:none; }
+    #calStatus { min-height:1.5em; overflow-wrap:anywhere; }
+    #calStatus[data-kind="success"] { color:#72eaff; }
+    #calStatus[data-kind="error"], #calDelete { color:#f0a3a3; }
+    @media(max-width:780px) {
+      .cal-layout { grid-template-columns:minmax(0,1fr); }
+      .cal-day { min-height:38px; }
+    }
   </style>
 </head>
 
@@ -495,6 +527,7 @@
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">◇</span> Projekt</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">☷</span> Uppdrag</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⌕</span> Research</button>
+        <button type="button" class="nav-button" id="navCalendar" aria-controls="calendarPanel"><span class="nav-symbol" aria-hidden="true">▦</span> Kalender</button>
         <button type="button" class="nav-button" id="navFiles" aria-controls="filesPanel"><span class="nav-symbol" aria-hidden="true">◫</span> Filer</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⬡</span> Säkerhet</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⚙</span> Inställningar</button>
@@ -589,6 +622,49 @@
             <button type="button" class="secondary" id="fileAttach">Bifoga till chatt</button>
             <button type="button" class="secondary" id="fileArchive">Arkivera</button>
             <button type="button" class="secondary" id="fileRemovePermanent" hidden>Radera permanent</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="calendarPanel" class="settings-panel" hidden aria-labelledby="calendarTitle">
+      <h1 id="calendarTitle">Kalender</h1>
+      <p class="muted">Dina privata uppgifter och aktiviteter. Svensk tid (Europe/Stockholm). Inga externa synkningar eller automatiska aviseringar.</p>
+      <div class="settings-actions">
+        <button type="button" class="secondary" id="calToday">Idag</button>
+        <button type="button" class="secondary" id="calReload">Läs in kalender</button>
+        <span class="muted" id="calCount"></span>
+      </div>
+      <p class="muted" id="calStatus" role="status" aria-live="polite"></p>
+      <div class="cal-layout">
+        <div class="cal-column">
+          <div class="cal-nav">
+            <button type="button" id="calPrev" class="secondary" aria-label="Föregående månad">‹</button>
+            <h2 id="calMonth"></h2>
+            <button type="button" id="calNext" class="secondary" aria-label="Nästa månad">›</button>
+          </div>
+          <div class="cal-grid" id="calGrid"></div>
+          <h2 id="calDayHeading"></h2>
+          <div class="cal-list" id="calDayList"></div>
+          <h2>Kommande och försenade</h2>
+          <div class="cal-list" id="calUpcoming"></div>
+        </div>
+        <div class="cal-column cal-form">
+          <div class="settings-actions"><h2 id="calEditorHeading">Ny kalenderpost</h2><button type="button" class="secondary" id="calNew">Ny post</button></div>
+          <label for="calKind" class="muted">Typ</label>
+          <select class="file-control" id="calKind"><option value="task">Uppgift / deadline</option><option value="event">Aktivitet</option></select>
+          <label for="calTitleInput" class="muted">Rubrik</label>
+          <input class="file-control" id="calTitleInput" maxlength="120" placeholder="Till exempel: lämna in rapport">
+          <div class="file-fields">
+            <div style="flex:1 1 135px;min-width:0"><label for="calDay" class="muted">Datum</label><input class="file-control" id="calDay" type="date" min="2020-01-01" max="2100-12-31"></div>
+            <div style="flex:1 1 100px;min-width:0"><label for="calTime" class="muted">Tid (valfritt)</label><input class="file-control" id="calTime" type="time"></div>
+          </div>
+          <label for="calNotes" class="muted">Anteckningar (valfritt)</label>
+          <textarea class="file-control" id="calNotes" maxlength="600" placeholder="Spara inte lösenord eller hemliga nycklar."></textarea>
+          <label id="calDoneLabel" class="cal-done muted"><input type="checkbox" id="calDone"> Uppgiften är klar</label>
+          <p class="muted" id="calEditorState">Ej sparat</p>
+          <div class="settings-actions">
+            <button type="button" class="primary" id="calSave">Spara post</button>
+            <button type="button" class="secondary" id="calDelete" hidden>Radera post</button>
           </div>
         </div>
       </div>
@@ -779,14 +855,17 @@
       personalityPanel.hidden = view !== "personality";
       memoryPanel.hidden = view !== "memory";
       filesPanel.hidden = view !== "files";
+      calendarPanel.hidden = view !== "calendar";
+      navCalendar.removeAttribute("aria-current");
       navFiles.removeAttribute("aria-current");
       navMemory.removeAttribute("aria-current");
       navChat.removeAttribute("aria-current");
       navPersonality.removeAttribute("aria-current");
-      ({ chat: navChat, personality: navPersonality, memory: navMemory, files: navFiles })[view].setAttribute("aria-current", "page");
+      ({ chat: navChat, personality: navPersonality, memory: navMemory, files: navFiles, calendar: navCalendar })[view].setAttribute("aria-current", "page");
       if (view === "personality") loadPersonality();
       if (view === "memory") memoryCall({ action: "memory_list" });
       if (view === "files") loadFilePanel();
+      if (view === "calendar") loadCalendar();
     }
 
     const $ = id => document.getElementById(id);
@@ -1099,6 +1178,202 @@
     for(const id of ["fileEditorName","fileEditorFormat","fileEditorText"]) $(id).addEventListener("input",fileControls);
     fileControls();
 
+    // Fas 6.1 – privat kalender, inga automatiska förändringar eller aviseringar.
+    const navCalendar=$("navCalendar"),calendarPanel=$("calendarPanel");
+    const CAL_LIMIT=200;
+    function calendarLocalToday(){
+      const parts=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Stockholm",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+      const get=type=>parts.find(p=>p.type===type)?.value;
+      return get("year")+"-"+get("month")+"-"+get("day");
+    }
+    function calDateValid(value){
+      if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value<"2020-01-01"||value>"2100-12-31")return false;
+      const d=new Date(value+"T00:00:00Z");
+      return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value;
+    }
+    function calAddDays(day,offset){
+      const d=new Date(day+"T00:00:00Z");d.setUTCDate(d.getUTCDate()+offset);
+      return d.toISOString().slice(0,10);
+    }
+    function calFormat(day,opts){
+      return new Intl.DateTimeFormat("sv-SE",{...opts,timeZone:"UTC"}).format(new Date(day+"T00:00:00Z"));
+    }
+    let calToday=calendarLocalToday(),calSelected=calToday,calMonth=calToday.slice(0,7);
+    let calRows=[],calCurrent=null,calLoaded=false,calBusy=false,calEpoch=0;
+    function calStatus(message,kind=""){
+      $("calStatus").textContent=message;$("calStatus").dataset.kind=kind;
+    }
+    function calValues(){
+      return {title:$("calTitleInput").value,kind:$("calKind").value,day:$("calDay").value,
+        time:$("calTime").value,notes:$("calNotes").value,done:$("calKind").value==="task"&&$("calDone").checked};
+    }
+    function calDirty(){
+      const v=calValues();
+      return calCurrent? v.title!==calCurrent.title||v.kind!==calCurrent.kind||v.day!==calCurrent.day||v.time!==calCurrent.time||
+        v.notes!==calCurrent.notes||v.done!==(calCurrent.done===1):
+        Boolean(v.title||v.notes||v.time||v.kind!=="task"||v.day!==calSelected||v.done);
+    }
+    function calCanDiscard(){return !calDirty()||confirm("Kasta osparade kalenderändringar?");}
+    function validCalItem(item){
+      return item&&typeof item.id==="string"&&/^[0-9a-f-]{36}$/i.test(item.id)&&typeof item.title==="string"&&item.title.length<=120&&
+        ["task","event"].includes(item.kind)&&calDateValid(item.day)&&typeof item.time==="string"&&
+        (item.time===""||/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.time))&&typeof item.notes==="string"&&item.notes.length<=600&&
+        [0,1].includes(item.done)&&(item.kind==="task"||item.done===0)&&Number.isSafeInteger(item.revision)&&item.revision>0;
+    }
+    function calControls(){
+      const v=calValues(),blocked=calBusy||!calLoaded;
+      for(const id of ["calKind","calTitleInput","calDay","calTime","calNotes","calDone","calNew"])$(id).disabled=blocked;
+      for(const id of ["calToday","calReload","calPrev","calNext"])$(id).disabled=calBusy;
+      $("calPrev").disabled=calBusy||calMonth<="2020-01";
+      $("calNext").disabled=calBusy||calMonth>="2100-12";
+      $("calDoneLabel").hidden=v.kind!=="task";
+      $("calSave").disabled=blocked||!calDirty()||!v.title.trim()||v.title.length>120||!calDateValid(v.day)||v.notes.length>600||
+        (v.time!==""&&!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v.time));
+      $("calDelete").hidden=!calCurrent;
+      $("calDelete").disabled=blocked||!calCurrent||calDirty();
+      $("calEditorHeading").textContent=calCurrent?"Redigera kalenderpost":"Ny kalenderpost";
+      $("calEditorState").textContent=calDirty()?"Osparade ändringar":calCurrent?"Sparad · version "+calCurrent.revision:"Ej sparat";
+      for(const id of ["calGrid","calDayList","calUpcoming"])for(const b of $(id).querySelectorAll("button"))b.disabled=calBusy;
+    }
+    function calDraft(day=calSelected){
+      calCurrent=null;$("calTitleInput").value="";$("calKind").value="task";$("calDay").value=day;
+      $("calTime").value="";$("calNotes").value="";$("calDone").checked=false;
+      drawCalendar();calControls();
+    }
+    function calApply(item){
+      if(!validCalItem(item))throw new Error("Ogiltig kalenderpost från servern.");
+      calCurrent=item;calSelected=item.day;calMonth=item.day.slice(0,7);
+      $("calTitleInput").value=item.title;$("calKind").value=item.kind;$("calDay").value=item.day;
+      $("calTime").value=item.time;$("calNotes").value=item.notes;$("calDone").checked=item.done===1;
+      drawCalendar();calControls();
+    }
+    function calOpen(item){
+      if(calBusy||!calLoaded||!calCanDiscard())return;
+      calApply(item);calStatus("Kalenderpost inläst.");
+    }
+    function calSelectDay(day){
+      if(calBusy||!calDateValid(day)||!calCanDiscard())return;
+      calSelected=day;calMonth=day.slice(0,7);calDraft(day);calStatus("");
+    }
+    function calMoveMonth(offset){
+      const d=new Date(calMonth+"-01T00:00:00Z");d.setUTCMonth(d.getUTCMonth()+offset);
+      calSelectDay(d.toISOString().slice(0,10));
+    }
+    function calEmpty(area,text){
+      const p=document.createElement("p");p.className="muted";p.textContent=text;area.append(p);
+    }
+    function calEntry(area,item,includeDay){
+      const b=document.createElement("button");b.type="button";b.className="cal-entry";b.disabled=calBusy;
+      b.setAttribute("aria-pressed",String(calCurrent?.id===item.id));b.dataset.done=String(item.done===1);
+      const overdue=item.kind==="task"&&!item.done&&item.day<calToday;b.dataset.overdue=String(overdue);
+      const title=document.createElement("span");title.textContent=item.title;
+      const detail=document.createElement("span");detail.className="muted";
+      detail.textContent=(includeDay?item.day+" · ":"")+(item.time?item.time+" · ":"")+
+        (item.kind==="event"?"Aktivitet":item.done?"Klar":overdue?"Försenad uppgift":"Uppgift");
+      b.append(title,detail);b.addEventListener("click",()=>calOpen(item));area.append(b);
+    }
+    function drawCalendar(){
+      const grid=$("calGrid");grid.replaceChildren();
+      $("calMonth").textContent=calFormat(calMonth+"-01",{month:"long",year:"numeric"});
+      for(const name of ["Mån","Tis","Ons","Tor","Fre","Lör","Sön"]){
+        const x=document.createElement("div");x.className="cal-weekday";x.textContent=name;grid.append(x);
+      }
+      const first=new Date(calMonth+"-01T00:00:00Z"),leading=(first.getUTCDay()+6)%7;
+      const next=new Date(first);next.setUTCMonth(next.getUTCMonth()+1);next.setUTCDate(0);
+      for(let i=0;i<leading;i++)grid.append(document.createElement("div"));
+      const counts=new Map();
+      for(const item of calRows)counts.set(item.day,(counts.get(item.day)||0)+1);
+      for(let day=1;day<=next.getUTCDate();day++){
+        const iso=calMonth+"-"+String(day).padStart(2,"0"),n=counts.get(iso)||0;
+        const b=document.createElement("button");b.type="button";b.className="cal-day";b.disabled=calBusy;
+        b.setAttribute("aria-label",iso+(n?", "+n+" poster":""));b.setAttribute("aria-pressed",String(iso===calSelected));
+        b.dataset.today=String(iso===calToday);
+        const number=document.createElement("span");number.textContent=String(day);b.append(number);
+        if(n){const count=document.createElement("span");count.className="cal-day-count";count.textContent=n+" st";b.append(count);}
+        b.addEventListener("click",()=>calSelectDay(iso));grid.append(b);
+      }
+      $("calDayHeading").textContent=calFormat(calSelected,{weekday:"long",day:"numeric",month:"long"});
+      $("calDayList").replaceChildren();
+      const items=calRows.filter(x=>x.day===calSelected);
+      if(!items.length)calEmpty($("calDayList"),"Inga sparade poster för dagen.");
+      for(const item of items)calEntry($("calDayList"),item,false);
+      $("calUpcoming").replaceChildren();
+      const end=calAddDays(calToday,6);
+      const upcoming=calRows.filter(x=>x.kind==="task"&&!x.done&&x.day<calToday||
+        x.day>=calToday&&x.day<=end&&(x.kind==="event"||!x.done));
+      if(!upcoming.length)calEmpty($("calUpcoming"),"Inga öppna uppgifter eller aktiviteter de närmaste sju dagarna.");
+      for(const item of upcoming.slice(0,30))calEntry($("calUpcoming"),item,true);
+      if(upcoming.length>30)calEmpty($("calUpcoming"),"Visar 30 av "+upcoming.length+" poster. Välj ett datum för resten.");
+      $("calCount").textContent=calLoaded?calRows.length+" / "+CAL_LIMIT+" poster":"";
+    }
+    async function performCalendarAction(run){
+      if(calBusy||!getToken())return;
+      const epoch=calEpoch,token=getToken(),active=()=>epoch===calEpoch&&getToken()===token;
+      calBusy=true;calControls();
+      try{await run(active);}
+      catch(error){
+        if(!active())return;
+        calStatus(error.message||"Kalenderåtgärden misslyckades.","error");
+        if(error.message?.includes("logga in"))showLogin();
+      }finally{if(active()){calBusy=false;calControls();}}
+    }
+    async function refreshCalendar(active){
+      const r=await apiRequest({action:"calendar_list"},true);
+      if(!active())return;
+      if(r.success!==true||!Array.isArray(r.items)||r.items.length>CAL_LIMIT||r.items.some(i=>!validCalItem(i))||!calDateValid(r.today))
+        throw new Error("Kalendern kunde inte läsas. Kontrollera att ny worker.js är publicerad.");
+      const initial=!calLoaded;
+      calRows=r.items;calToday=r.today;calLoaded=true;
+      if(initial&&!calDirty()){calSelected=calToday;calMonth=calToday.slice(0,7);calDraft(calToday);}
+      drawCalendar();
+    }
+    function loadCalendar(){
+      return performCalendarAction(async active=>{
+        calStatus("Läser in kalendern…");await refreshCalendar(active);
+        if(active())calStatus("Kalendern är inläst.","success");
+      });
+    }
+    function saveCalendar(){
+      if($("calSave").disabled)return;
+      const values=calValues(),current=calCurrent;
+      return performCalendarAction(async active=>{
+        const r=await apiRequest({action:"calendar_save",...values,...(current?{id:current.id,revision:current.revision}:{})},true);
+        if(!active())return;
+        if(r.success!==true||!validCalItem(r.item))throw new Error("Sparandet kunde inte bekräftas.");
+        calRows=calRows.filter(x=>x.id!==r.item.id).concat(r.item).sort((a,b)=>(a.day+" "+a.time).localeCompare(b.day+" "+b.time));
+        calApply(r.item);calStatus("Kalenderposten sparades.","success");
+        await refreshCalendar(active);
+      });
+    }
+    function deleteCalendar(){
+      if($("calDelete").disabled||!calCurrent||!confirm("Radera kalenderposten permanent?"))return;
+      const item=calCurrent;
+      return performCalendarAction(async active=>{
+        const r=await apiRequest({action:"calendar_delete",id:item.id,revision:item.revision,confirm:true},true);
+        if(!active())return;
+        if(r.success!==true)throw new Error("Raderingen kunde inte bekräftas.");
+        calRows=calRows.filter(x=>x.id!==item.id);calDraft();calStatus("Kalenderposten raderades.","success");
+        await refreshCalendar(active);
+      });
+    }
+    function resetCalendarOnLogout(){
+      calEpoch++;calBusy=false;calLoaded=false;calRows=[];calCurrent=null;
+      calToday=calendarLocalToday();calSelected=calToday;calMonth=calToday.slice(0,7);
+      calendarPanel.hidden=true;calDraft();calStatus("");
+    }
+    navCalendar.addEventListener("click",()=>selectView("calendar"));
+    $("calToday").addEventListener("click",()=>calSelectDay(calToday));
+    $("calPrev").addEventListener("click",()=>calMoveMonth(-1));
+    $("calNext").addEventListener("click",()=>calMoveMonth(1));
+    $("calNew").addEventListener("click",()=>{if(!calBusy&&calCanDiscard()){calDraft();calStatus("");}});
+    $("calReload").addEventListener("click",loadCalendar);
+    $("calSave").addEventListener("click",saveCalendar);
+    $("calDelete").addEventListener("click",deleteCalendar);
+    for(const id of ["calKind","calTitleInput","calDay","calTime","calNotes","calDone"]){
+      $(id).addEventListener("input",calControls);$(id).addEventListener("change",calControls);
+    }
+    calDraft();
+
     navChat.addEventListener("click", () => selectView("chat"));
     navPersonality.addEventListener("click", () => selectView("personality"));
     personalityInput.addEventListener("input", () => {
@@ -1121,6 +1396,7 @@
     function showLogin() {
       sessionStorage.removeItem("enzo_session");
       resetFilesOnLogout();
+      resetCalendarOnLogout();
       readingFile=false;
       sending=false;
       fileInput.disabled=false;
