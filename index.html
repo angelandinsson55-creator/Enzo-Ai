@@ -314,6 +314,96 @@
       main { padding: 15px 10px; }
       #messages { min-height: 50vh; }
     }
+
+    /* Fas 4.1 – kontrollpanel, samma Cyberpunk-tema */
+    [hidden] { display: none !important; }
+    main.app-active { max-width: 1440px; }
+    #workspace {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    .sidebar {
+      padding: 18px 12px;
+      background: #101020e8;
+      border: 1px solid #413064;
+      border-radius: 16px;
+      box-shadow: 0 0 24px #a855f71a;
+    }
+    .sidebar-heading {
+      padding: 0 9px 14px;
+      color: #a4a8c7;
+      font-size: 11px;
+      letter-spacing: 2px;
+      font-weight: 700;
+    }
+    .nav-button {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 11px 10px;
+      margin: 3px 0;
+      text-align: left;
+      color: #d3baff;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    .nav-button[aria-current="page"] {
+      color: #72eaff;
+      background: #10232e;
+      border-color: #24515e;
+      box-shadow: inset 2px 0 #55e8ff;
+    }
+    .nav-button:disabled { opacity: .43; cursor: default; }
+    .nav-symbol { width: 18px; text-align: center; flex-shrink: 0; }
+    .sidebar hr { border: 0; border-top: 1px solid #35304e; margin: 14px 0; }
+    .nav-note { font-size: 11px; color: #a4a8c7; margin-left: auto; }
+    .workspace-content { min-width: 0; }
+    .settings-panel {
+      max-width: 850px;
+      background: #111326e8;
+      border: 1px solid #47356d;
+      box-shadow: 0 0 35px #a855f715;
+      border-radius: 18px;
+      padding: clamp(16px, 3vw, 30px);
+    }
+    .settings-panel h1 { margin-bottom: 8px; }
+    #personalityInput {
+      display: block;
+      width: 100%;
+      min-height: 260px;
+      resize: vertical;
+      padding: 14px;
+      border-radius: 10px;
+      background: #090b18;
+      color: #e9e9ff;
+      border: 1px solid #47356d;
+      line-height: 1.65;
+    }
+    #personalityInput:focus { outline: 2px solid #55e8ff; outline-offset: 2px; }
+    .settings-meta, .settings-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .settings-actions .primary { width: auto; margin: 0; }
+    #personalityStatus { min-height: 1.5em; overflow-wrap: anywhere; }
+    #personalityStatus[data-kind="success"] { color: #72eaff; }
+    #personalityStatus[data-kind="error"] { color: #f0a3a3; }
+    .settings-warning { border-top: 1px solid #35304e; padding-top: 14px; margin-top: 22px; }
+    @media (max-width: 800px) {
+      #workspace { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+      .sidebar { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px; }
+      .sidebar-heading, .sidebar hr, .nav-button:disabled, .sidebar .muted { display: none; }
+      .nav-button { width: auto; margin: 0; }
+    }
   </style>
 </head>
 
@@ -370,6 +460,22 @@
       <div id="authError"></div>
     </section>
 
+    <div id="workspace" hidden>
+      <nav class="sidebar" aria-label="Enzos kontrollpanel">
+        <div class="sidebar-heading">KONTROLLPANEL</div>
+        <button type="button" class="nav-button" id="navChat" aria-current="page" aria-controls="chatPanel"><span class="nav-symbol" aria-hidden="true">◈</span> Chatt</button>
+        <button type="button" class="nav-button" id="navPersonality" aria-controls="personalityPanel"><span class="nav-symbol" aria-hidden="true">◉</span> Personlighet</button>
+        <hr>
+        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">▤</span> Minnen</button>
+        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">◇</span> Projekt</button>
+        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">☷</span> Uppdrag</button>
+        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⌕</span> Research</button>
+        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">◫</span> Resurser</button>
+        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⬡</span> Säkerhet</button>
+        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⚙</span> Inställningar</button>
+        <p class="muted">Fler funktioner kommer senare.</p>
+      </nav>
+      <div class="workspace-content">
     <section id="chatPanel">
       <div class="enzo-core" aria-hidden="true"></div>
 
@@ -403,6 +509,25 @@
         </div>
       </div>
     </section>
+    <section id="personalityPanel" class="settings-panel" hidden aria-labelledby="personalityTitle">
+      <h1 id="personalityTitle">Personlighet</h1>
+      <p class="muted">Bestäm hur Enzo ska kommunicera, resonera och arbeta. Sparade ändringar används i nästa AI-svar.</p>
+      <label for="personalityInput" class="muted">Dina instruktioner till Enzo</label>
+      <textarea id="personalityInput" maxlength="4000" disabled placeholder="Exempel: Var professionell, kritisk och lösningsorienterad. Prioritera kvalitet framför kvantitet. Förklara viktiga beslut." spellcheck="true"></textarea>
+      <div class="settings-meta">
+        <span class="muted" id="personalityUpdated">Inte inläst</span>
+        <span class="muted" id="personalityCount">0 / 4000</span>
+      </div>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="savePersonality" disabled>Spara personlighet</button>
+        <button type="button" class="secondary" id="resetPersonality" disabled>Återställ</button>
+        <button type="button" class="secondary" id="reloadPersonality">Läs in sparat</button>
+      </div>
+      <p class="muted" id="personalityStatus" role="status" aria-live="polite"></p>
+      <p class="muted settings-warning">Personlighetstexten styr ton och arbetsmetod. Den ger inte nya behörigheter och ändrar inte budgetgränser eller säkerhetsregler. Ändringar sparas endast när du klickar på Spara.</p>
+    </section>
+      </div>
+    </div>
   </main>
 
   <script>
@@ -427,6 +552,21 @@
     const fileInput = document.getElementById("fileInput");
     const fileStatus = document.getElementById("fileStatus");
 
+    const workspace = document.getElementById("workspace");
+    const navChat = document.getElementById("navChat");
+    const navPersonality = document.getElementById("navPersonality");
+    const personalityPanel = document.getElementById("personalityPanel");
+    const personalityInput = document.getElementById("personalityInput");
+    const personalityCount = document.getElementById("personalityCount");
+    const personalityUpdated = document.getElementById("personalityUpdated");
+    const personalityStatus = document.getElementById("personalityStatus");
+    const savePersonality = document.getElementById("savePersonality");
+    const resetPersonality = document.getElementById("resetPersonality");
+    const reloadPersonality = document.getElementById("reloadPersonality");
+    let personalityLoaded = false;
+    let personalityBusy = false;
+    let savedPersonality = "";
+    let personalityEpoch = 0;
     let registering = false;
     let documentText = "";
     let documentName = "";
@@ -468,9 +608,112 @@
       return data;
     }
 
+    function setPersonalityStatus(text, kind = "") {
+      personalityStatus.textContent = text;
+      personalityStatus.dataset.kind = kind;
+    }
+
+    function updatePersonalityControls() {
+      personalityCount.textContent = personalityInput.value.length + " / " + personalityInput.maxLength;
+      personalityInput.disabled = personalityBusy || !personalityLoaded;
+      savePersonality.disabled = personalityBusy || !personalityLoaded || personalityInput.value === savedPersonality;
+      resetPersonality.disabled = personalityBusy || !personalityLoaded || (!savedPersonality && !personalityInput.value);
+      reloadPersonality.disabled = personalityBusy;
+    }
+
+    function applyPersonality(result) {
+      if (typeof result.personality !== "string") throw new Error("Personlighetsinställningarna kunde inte läsas. Kontrollera att nya worker.js är publicerad.");
+      const limit = Number(result.maxLength);
+      personalityInput.maxLength = Number.isSafeInteger(limit) && limit > 0 && limit <= 4000 ? limit : 4000;
+      savedPersonality = result.personality;
+      personalityInput.value = savedPersonality;
+      personalityLoaded = true;
+      const date = result.updatedAt ? new Date(result.updatedAt) : null;
+      personalityUpdated.textContent = date && !Number.isNaN(date.getTime())
+        ? "Sparad: " + date.toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })
+        : "Standardpersonlighet";
+    }
+
+    async function loadPersonality(force = false) {
+      if (personalityBusy || (!force && personalityLoaded) || !getToken()) return;
+      if (force && personalityLoaded && personalityInput.value !== savedPersonality &&
+          !confirm("Vill du kasta osparade ändringar och läsa in den sparade personligheten?")) return;
+      const epoch = personalityEpoch;
+      const token = getToken();
+      const active = () => epoch === personalityEpoch && token === getToken();
+      personalityBusy = true;
+      updatePersonalityControls();
+      setPersonalityStatus("Läser in personlighet...");
+      try {
+        const result = await apiRequest({ action: "get_personality" }, true);
+        if (!active()) return;
+        applyPersonality(result);
+        setPersonalityStatus("Personligheten är inläst.", "success");
+      } catch (error) {
+        if (!active()) return;
+        setPersonalityStatus(error.message, "error");
+        if (error.message.includes("logga in")) showLogin();
+      } finally {
+        if (active()) {
+          personalityBusy = false;
+          updatePersonalityControls();
+        }
+      }
+    }
+
+    async function persistPersonality(reset = false) {
+      if (personalityBusy || !personalityLoaded || !getToken()) return;
+      if (reset && !confirm("Återställa Enzos personlighet till standard? Övriga minnen påverkas inte.")) return;
+      const epoch = personalityEpoch;
+      const token = getToken();
+      const active = () => epoch === personalityEpoch && token === getToken();
+      const value = reset ? "" : personalityInput.value;
+      personalityBusy = true;
+      updatePersonalityControls();
+      setPersonalityStatus("Sparar personlighet...");
+      try {
+        const result = await apiRequest({ action: "set_personality", personality: value }, true);
+        if (!active()) return;
+        if (result.success !== true) throw new Error("Ändringen kunde inte bekräftas av servern.");
+        applyPersonality(result);
+        setPersonalityStatus(reset ? "Standardpersonligheten är återställd." : "Sparat. Gäller från nästa AI-svar.", "success");
+      } catch (error) {
+        if (!active()) return;
+        setPersonalityStatus(error.message, "error");
+        if (error.message.includes("logga in")) showLogin();
+      } finally {
+        if (active()) {
+          personalityBusy = false;
+          updatePersonalityControls();
+        }
+      }
+    }
+
+    function selectView(view) {
+      const isChat = view === "chat";
+      chatPanel.style.display = isChat ? "block" : "none";
+      personalityPanel.hidden = isChat;
+      navChat.removeAttribute("aria-current");
+      navPersonality.removeAttribute("aria-current");
+      (isChat ? navChat : navPersonality).setAttribute("aria-current", "page");
+      if (!isChat) loadPersonality();
+    }
+
+    navChat.addEventListener("click", () => selectView("chat"));
+    navPersonality.addEventListener("click", () => selectView("personality"));
+    personalityInput.addEventListener("input", () => {
+      updatePersonalityControls();
+      setPersonalityStatus(personalityInput.value === savedPersonality ? "Inga osparade ändringar." : "Osparade ändringar.");
+    });
+    savePersonality.addEventListener("click", () => persistPersonality());
+    resetPersonality.addEventListener("click", () => persistPersonality(true));
+    reloadPersonality.addEventListener("click", () => loadPersonality(true));
+
     function showChat(username) {
       authPanel.style.display = "none";
-      chatPanel.style.display = "block";
+      workspace.hidden = false;
+      document.querySelector("main").classList.add("app-active");
+      selectView("chat");
       logoutButton.style.display = "inline-block";
       statusText.textContent = username || OWNER_USERNAME;
     }
@@ -478,6 +721,17 @@
     function showLogin() {
       sessionStorage.removeItem("enzo_session");
       chatHistory = [];
+      personalityEpoch++;
+      personalityLoaded = false;
+      personalityBusy = false;
+      savedPersonality = "";
+      personalityInput.value = "";
+      personalityUpdated.textContent = "Inte inläst";
+      setPersonalityStatus("");
+      updatePersonalityControls();
+      workspace.hidden = true;
+      personalityPanel.hidden = true;
+      document.querySelector("main").classList.remove("app-active");
       authPanel.style.display = "block";
       chatPanel.style.display = "none";
       logoutButton.style.display = "none";
@@ -790,3 +1044,4 @@
   </script>
 </body>
 </html>
+Svaret är klart
