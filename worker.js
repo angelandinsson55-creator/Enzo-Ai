@@ -355,12 +355,13 @@ async function allMemories(env) {
   return result.results || [];
 }
 
-async function getMemories(env, message) {
+async function getMemories(env, message, external) {
   const now = Math.floor(Date.now() / 1000);
   const query = words(message);
   return (await allMemories(env))
     .filter(m => !m.expires_at || m.expires_at > now)
     .map(m => ({ ...m, score: [...words(m.content)].filter(v => v.length > 3 && query.has(v)).length * 3 + (m.category === "preference" ? 2 : 0) }))
+    .filter(m => !SENSITIVE.test(m.content) || (!external && m.score >= 3))
     .sort((a, b) => b.score - a.score || b.id - a.id)
     .slice(0, 20);
 }
@@ -519,6 +520,82 @@ function calculate(expression) {
   return result;
 }
 
+// ===== Fas 4.5: researchkvalitet =====
+const NEWS_QUERY = /nyhet|senaste|idag|igår|just nu|denna vecka|news|latest/i;
+const INJECTION = /[^.\n]*(ignor(e|era)\s+(all\w*\s+)?(the\s+)?(previous|above|tidigare|instruction|instruktion|regler)|disregard\s+(all|previous|the above)|system ?prompt|you are now|du är nu en|BEGIN-|END-)[^.\n]*/gi;
+
+function sanitizeWeb(text) {
+  return String(text || "").replace(INJECTION, "[misstänkt instruktion borttagen]");
+}
+
+function todayIso() {
+  return new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+}
+
+// Tar bort gamla årtal som modellen lagt till men du inte skrivit
+function fixYear(query, userText) {
+  if (/förra året|i fjol|last year/i.test(userText)) return query;
+  const year = Number(todayIso().slice(0, 4));
+  return query.replace(/\b20\d{2}\b/g, y => userText.includes(y) || Number(y) >= year ? y : "")
+    .replace(/\s+/g, " ").trim();
+}
+
+// Startsidor och ämnessidor är inte artiklar
+function isListing(value) {
+  const parts = new URL(value).pathname.split("/").filter(Boolean);
+  const last = parts.at(-1) || "";
+  const article = /\d{5,}|20\d{2}[\/-]\d{2}/.test(parts.join("/")) || last.split(/[-_]/).length >= 4;
+  return !article && parts.length <= 2;
+}
+
+function sameSite(finalUrl, record) {
+  if (record.site) return officialSite(finalUrl.hostname) === record.site;
+  const base = host => host.split(".").slice(-2).join(".");
+  return base(finalUrl.hostname) === base(record.host);
+}
+
+async function inPairs(list, run) {
+  const results = [];
+  for (let i = 0; i < list.length; i += 2) {
+    results.push(...await Promise.all(list.slice(i, i + 2).map(run)));
+  }
+  return results;
+}
+
+// Enkla räkne- och tidsfrågor besvaras av kod, utan AI och oberoende av historiken
+async function quickAnswer(message) {
+  if (/^(vad är klockan|hur mycket är klockan|vilket datum är det|vad är det för datum|dagens datum|vilken dag är det)( idag| nu| just nu)?[?.! ]*$/i.test(message)) {
+    return `Just nu är det ${await getCurrentTime()} (svensk tid).`;
+  }
+  const prefix = /^(vad (är|blir)|räkna( ut)?|beräkna)\s+/i;
+  const expression = message.replace(prefix, "").replace(/[?=!\s]+$/, "")
+    .replace(/gånger|×|(?<=\d\s*)x(?=\s*\d)/gi, "*").replace(/delat (med|på)|÷/gi, "/")
+    .replace(/plus/gi, "+").replace(/minus/gi, "-").replace(/(\d),(\d)/g, "$1.$2").trim();
+  if (!/\d\s*[+\-*\/]\s*[\d(]/.test(expression) || !(prefix.test(message) || /[*\/]/.test(expression))) return "";
+  try {
+    const value = Math.round(calculate(expression) * 1e10) / 1e10;
+    return `${expression} = ${String(value).replace(".", ",")}`;
+  } catch {
+    return "";
+  }
+}
+
+// Kontrollerar att tal i påståenden faktiskt finns i den angivna källan
+function unverifiedNumbers(answer, records, calculations) {
+  const clean = text => String(text).replace(/(\d)[\s\u00a0](?=\d{3})/g, "$1").replace(/(\d),(\d)/g, "$1.$2");
+  const missing = new Set();
+  for (const line of answer.split(/\n|(?<=[.!?])\s+(?=\p{Lu})/u)) {
+    const ids = [...line.matchAll(/\[K(\d+)\]/gi)].map(m => "K" + m[1]);
+    if (!ids.length) continue;
+    const source = clean(records.filter(r => ids.includes(r.id))
+      .map(r => `${r.title} ${r.snippet} ${r.page} ${r.date} ${r.pageDate}`).join(" ") + " " + calculations.join(" "));
+    for (const n of clean(line.replace(/\[K\d+\]/gi, "")).match(/\d+(\.\d+)?/g) || []) {
+      if (n.length > 1 && !source.includes(n)) missing.add(n);
+    }
+  }
+  return [...missing].slice(0, 6);
+}
+
 function cleanText(value, max) {
   return typeof value === "string" ? value.slice(0, max * 2)
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, " ")
@@ -565,8 +642,14 @@ function scrapeTarget(value) {
   const url = publicSourceUrl(value);
   // Avsiktligt strikt: kända offentliga domäner, HTTPS, inga parametrar,
   // inga inloggnings-/åtgärdssidor och inga dokument som kan kosta per sida.
-  if (!url || url.protocol !== "https:" || !officialSite(url.hostname) ||
-      url.search || /(?:\.(?:pdf|zip|docx?|xlsx?|pptx?|csv|xml|json|exe|mp[34])$)/i.test(url.pathname) ||
+  if (url) {
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(utm_|fbclid|gclid)/i.test(key)) url.searchParams.delete(key);
+    }
+  }
+  if (!url || url.protocol !== "https:" ||
+      /(^|\.)(nip\.io|sslip\.io|localtest\.me)$/.test(url.hostname) ||
+      /token|key|auth|session|passw|action|delete/i.test(url.search) || /(?:\.(?:pdf|zip|docx?|xlsx?|pptx?|csv|xml|json|exe|mp[34])$)/i.test(url.pathname) ||
       /(?:^|\/)(?:login|logout|signin|signout|account|delete|register|admin|api)(?:\/|$)/i.test(url.pathname) ||
       /%2f|%5c|%3f|%23|%00/i.test(url.pathname)) return null;
   return url;
@@ -580,9 +663,11 @@ function sourceRecord(item, query) {
     host: url.hostname,
     site: officialSite(url.hostname),
     query,
-    title: cleanText(item.title, 180) || url.hostname,
-    snippet: cleanText(item.description || item.snippet, 650),
-    date: cleanText(item.date || item.publishedDate || item.publishedTime, 80),
+    title: sanitizeWeb(cleanText(item.title, 180)) || url.hostname,
+    snippet: sanitizeWeb(cleanText(item.description || item.snippet, 650)),
+    date: cleanText(item.date || item.publishedDate || item.publishedTime, 80) ||
+      (url.pathname.match(/20\d{2}[\/-]\d{2}[\/-]\d{2}/)?.[0].replaceAll("/", "-") || ""),
+    listing: isListing(url.href),
     page: "",
     pageDate: "",
     readAt: "",
@@ -717,14 +802,14 @@ async function researchMemoryStatus(env) {
     `Skriv Uppdatera research: följt av din fråga för att begära nya sökningar. Kreditgränserna gäller fortfarande.`;
 }
 
-async function webSearch(query, env, started) {
+async function webSearch(query, env, started, news = false) {
   const result = await firecrawlRequest("/search", env,
-    { query, limit: 5, lane: "instant" },
+    news ? { query, limit: 5, sources: ["news"], tbs: "qdr:w" } : { query, limit: 5, lane: "instant" },
     Math.min(15000, timeLeft(started, 28000)));
   if (!result.data) return { records: [], error: result.error };
 
   const payload = result.data;
-  const items = payload.data?.web || payload.data || payload.web || [];
+  const items = (news ? payload.data?.news : payload.data?.web || payload.data || payload.web) || [];
   if (!Array.isArray(items)) return { records: [], error: "unavailable" };
   return {
     records: items.slice(0, 5).map(item => sourceRecord(item, query)).filter(Boolean)
@@ -756,12 +841,15 @@ function targetedQuery(query, site) {
 async function runSearch(search, env, started, budget, cache) {
   const site = preferredSite(search.query, search.site);
   const primary = targetedQuery(search.query, site);
-  const fallback = search.fallback || (primary !== search.query ? search.query : "");
+  const fallback = search.fallback || (primary !== search.query || search.news ? search.query : "");
   const queries = [], reused = [];
   let records = [], limit = false, failed = false, credits = false;
-  for (const query of [...new Set([primary, fallback])]) {
-    if (!query) continue;
-    const saved = await cacheRead(env, cache, "search", query);
+  // Första försöket kan vara nyhetssökning, reserven är vanlig webbsökning
+  const attempts = [{ query: primary, news: Boolean(search.news) }, { query: fallback, news: false }];
+  for (const [index, { query, news }] of attempts.entries()) {
+    if (!query || (index && !news && !search.news && query === primary)) continue;
+    const cacheKey = (news ? "news:" : "") + query;
+    const saved = await cacheRead(env, cache, "search", cacheKey);
     const cachedRecords = Array.isArray(saved?.data) ? saved.data.slice(0, 5)
       .map(item => sourceRecord(item, query)).filter(Boolean) : [];
     if (cachedRecords.length) {
@@ -769,18 +857,19 @@ async function runSearch(search, env, started, budget, cache) {
       records.push(...cachedRecords.map(record => ({ ...record, searchCached: true, searchAt: saved.at })));
     } else {
       if (credits || timeLeft(started, 28000) < 1000) continue;
+      if (!(await allow(env, "fc:minute", 9, 60))) { failed = true; continue; }
       if (!(await allow(env, "search:day", SEARCH_MAX_PER_DAY, 24 * 60 * 60))) {
         limit = true;
         continue;
       }
       if (!(await reserveResearchCredits(env, budget, "search"))) continue;
       queries.push(query);
-      const result = await webSearch(query, env, started);
+      const result = await webSearch(query, env, started, news);
       const at = new Date().toISOString();
       records.push(...result.records.map(record => ({ ...record, searchCached: false, searchAt: at })));
       // Spara inte tomma eller misslyckade svar.
       if (result.records.length && !result.error) {
-        await cacheWrite(env, cache, "search", query, "", result.records.map(record => ({
+        await cacheWrite(env, cache, "search", cacheKey, "", result.records.map(record => ({
           url: record.url, title: record.title, snippet: record.snippet, date: record.date
         })), at);
       }
@@ -792,6 +881,7 @@ async function runSearch(search, env, started, budget, cache) {
   // Vid vanlig research behåll träffordningen; prioritering sker vid
   // önskad officiell källa, annars används officiell domän bara som signal.
   records = (site ? rankRecords(records, site) : uniqueRecords(records))
+    .sort((a, b) => Number(a.listing) - Number(b.listing))
     .slice(0, MAX_RECORDS_PER_SEARCH);
   return { queries, reused, records, limit, failed, credits, site,
     missingPreferred: Boolean(site && !records.some(item => item.site === site)) };
@@ -948,7 +1038,7 @@ async function scrapeRecord(record, env, started, budget, cache) {
   const saved = await cacheRead(env, cache, "page", record.query, target.href);
   const dataSaved = saved?.data;
   const finalSaved = scrapeTarget(dataSaved?.url);
-  if (finalSaved && officialSite(finalSaved.hostname) === record.site &&
+  if (finalSaved && sameSite(finalSaved, record) &&
       typeof dataSaved.page === "string" && dataSaved.page.trim() && dataSaved.page.length <= MAX_PAGE_CHARS) {
     record.page = dataSaved.page;
     record.pageDate = cleanText(dataSaved.pageDate, 80);
@@ -960,6 +1050,7 @@ async function scrapeRecord(record, env, started, budget, cache) {
   }
   const timeout = Math.min(14000, timeLeft(started, 28000));
   if (timeout < 2000) return "time";
+  if (!(await allow(env, "fc:minute", 9, 60))) return "limit";
   if (!(await allow(env, "scrape:day", SCRAPE_MAX_PER_DAY, 24 * 60 * 60))) return "limit";
   if (!(await reserveResearchCredits(env, budget, "scrape"))) return "budget";
   const result = await firecrawlRequest("/scrape", env, {
@@ -980,12 +1071,12 @@ async function scrapeRecord(record, env, started, budget, cache) {
   const reported = [meta.sourceURL, meta.url].filter(value => value != null);
   if (!reported.length || reported.some(value => {
     const finalUrl = scrapeTarget(value);
-    return !finalUrl || officialSite(finalUrl.hostname) !== record.site;
+    return !finalUrl || !sameSite(finalUrl, record);
   })) return "blocked";
   if (typeof meta.statusCode === "number" && (meta.statusCode < 200 || meta.statusCode >= 300)) return "unavailable";
-  record.page = pageExcerpt(data.markdown, record.query);
+  record.page = sanitizeWeb(pageExcerpt(data.markdown, record.query));
   record.pageDate = cleanText(meta.publishedTime || meta.publishedDate ||
-    meta.modifiedTime || meta.modifiedDate, 80);
+    meta["article:published_time"] || meta.modifiedTime || meta.modifiedDate, 80);
   record.readAt = new Date().toISOString();
   record.truncated = data.markdown.trim().length > MAX_PAGE_CHARS;
   // Använd den rapporterade slutadressen om den är säker och på samma domän.
@@ -1000,13 +1091,14 @@ async function enrichRecords(records, env, started, budget, cache) {
   // Läs högst en träff per officiell domän, först i den balanserade ordningen.
   const seen = new Set();
   const candidates = records.filter(record => {
-    if (!scrapeTarget(record.url) || seen.has(record.site)) return false;
-    seen.add(record.site);
+    if (record.listing && !record.site) return false;
+    if (!scrapeTarget(record.url) || seen.has(record.site || record.host)) return false;
+    seen.add(record.site || record.host);
     return true;
   }).slice(0, MAX_SCRAPES_PER_TASK);
   if (!candidates.length) return { count: 0, reason: "noEligible" };
   // Cache kontrolleras först. Budgeten gäller bara nya hämtningar.
-  const results = await Promise.all(candidates.map(record => scrapeRecord(record, env, started, budget, cache)));
+  const results = await inPairs(candidates, record => scrapeRecord(record, env, started, budget, cache));
   return {
     count: results.filter(result => result === "ok").length,
     reused: results.filter(result => result === "cached").length,
@@ -1020,7 +1112,7 @@ function evidenceText(records) {
   return records.map(record => {
     const safe = value => String(value || "").replace(/\[K\d+\]/gi, "[hänvisning i källtext]");
     return `[${record.id}] ${safe(record.title)} | ${record.host}\n` +
-      `Typ: ${record.site ? "känd offentlig/primär domän (inte bevis för innehållet)" : "övrig webbkälla"}\n` +
+      `${record.listing ? "ÖVERSIKTSSIDA, inte en enskild artikel\n" : ""}Typ: ${record.site ? "känd offentlig/primär domän (inte bevis för innehållet)" : "övrig webbkälla"}\n` +
       `Sökfråga: ${safe(record.query)}\nSökunderlag ${record.searchCached ? "sparat" : "nytt"}, hämtat ${record.searchAt || "okänt"}\nDatum i sökträff: ${safe(record.date) || "saknas"}\n` +
       `Sökutdrag: ${safe(record.snippet) || "saknas"}\n` +
       (record.page ? `Sidtext ${record.truncated ? "(begränsat utdrag)" : "(hämtad huvudtext)"}; ${record.pageCached ? "återanvänd" : "ny hämtning"}, hämtad ${record.readAt}; datum i sidmetadata (ej statistikdatum): ${safe(record.pageDate) || "saknas"}\n${safe(record.page)}` : "Hela sidan har inte lästs.");
@@ -1145,7 +1237,7 @@ async function makePlan(message, earlier, hasDocument, env) {
   const reply = await ask(env, [
     {
       role: "system",
-      content: `Du är Enzos planerare. Bedöm uppdraget och svara ENDAST med JSON:
+      content: `Du är Enzos planerare. Dagens datum är ${todayIso()}. Skriv inga andra årtal i sökfrågor än de jag nämner eller innevarande år. Bedöm uppdraget och svara ENDAST med JSON:
 {"level":"simple","steps":[],"searches":[],"calculations":[],"calculateFromResults":false,"question":""}
 
 level:
@@ -1298,6 +1390,10 @@ async function handleChat(body, env, user) {
     if (!message) return { reply: "Skriv din fråga efter Uppdatera research:" };
   }
 
+  const quick = documentText ? "" : await quickAnswer(message);
+  if (quick) return { reply: quick };
+  const budgetQuestion = /kreditbudget|firecrawl|sökkvot|sökgräns|(mina|dina|enzos) krediter|krediter .*kvar/i.test(message);
+
   const history = cleanHistory(body.history);
   const earlier = history
     // Minneskommandon (kan vara känsliga) får aldrig nå planeraren eller sökningar
@@ -1318,7 +1414,7 @@ async function handleChat(body, env, user) {
   };
 
   const multiStepSearch = /jämför|skillnad|beräkna|räkna|procent|officiell|källkritik|granska|källor|både|\boch\b/i.test(message);
-  if (!greeting.test(message) && !(explicitQuery && !thinkHard && message.length < 150 && !multiStepSearch)) {
+  if (!budgetQuestion && !greeting.test(message) && !(explicitQuery && !thinkHard && message.length < 150 && !multiStepSearch)) {
     plan = await makePlan(message, earlier, Boolean(documentText), env);
   }
 
@@ -1328,6 +1424,11 @@ async function handleChat(body, env, user) {
   }
 
   if (thinkHard) plan.level = "important";
+
+  const newsTask = NEWS_QUERY.test(message);
+  plan.searches = plan.searches
+    .map(s => ({ ...s, query: fixYear(s.query, message), fallback: fixYear(s.fallback || "", message), news: newsTask && !s.site }))
+    .filter(s => s.query);
 
   // Saknas viktig information: fråga i stället för att gissa
   if (plan.question && plan.level !== "simple") {
@@ -1350,7 +1451,7 @@ async function handleChat(body, env, user) {
   // 2. Research: strukturerade träffar, begränsad komplettering och sidläsning.
   const budget = plan.searches.length ? prepareResearchBudget(env, started) : null;
   const cache = plan.searches.length ? await prepareResearchCache(env, forceRefresh) : null;
-  const outcomes = await Promise.all(plan.searches.map(search => runSearch(search, env, started, budget, cache)));
+  const outcomes = await inPairs(plan.searches, search => runSearch(search, env, started, budget, cache));
   const records = balancedRecords(outcomes);
   const attemptedQueries = outcomes.flatMap(outcome => outcome.queries);
   const foundSearches = outcomes.filter(outcome => outcome.records.length);
@@ -1428,6 +1529,17 @@ async function handleChat(body, env, user) {
     extraContext += "\nInget källunderlag kunde hämtas. Påstå inte att någon uppgift från webben är verifierad.";
   }
 
+  if (budgetQuestion) {
+    extraContext += `\n\nAktuell budget enligt servern (återge dessa siffror exakt, gissa inga andra):\n${await budgetStatus(env, started)}`;
+  }
+  if (newsTask && records.length) {
+    extraContext += `\nDagens datum är ${todayIso()}. Ange varje artikels datum. Saknas datum, säg det. Kalla inte en översiktssida för en artikel.`;
+    if (records.every(r => r.listing)) notices.push("⚠️ Hittade bara översiktssidor, inga enskilda artiklar.");
+  }
+  if (records.some(r => `${r.title} ${r.snippet} ${r.page}`.includes("[misstänkt instruktion borttagen]"))) {
+    notices.push("⚠️ Misstänkta instruktioner togs bort ur en webbkälla.");
+  }
+
   let calculations = runCalculations(plan.calculations);
 
   // Tal ur sökresultaten: det här steget kan BARA leda till räknaren
@@ -1466,7 +1578,7 @@ async function handleChat(body, env, user) {
     if (saved.success) memoryNote = "\n\n(Sparat i minnet. Du kan ta bort det under Minnen.)";
   }
 
-  const memories = await getMemories(env, message);
+  const memories = await getMemories(env, message, plan.searches.length > 0 || Boolean(documentText));
   const memoryContext = memories.length
     ? memories.map(item => `- ${item.content}`).join("\n")
     : "Inga sparade minnen.";
@@ -1547,6 +1659,9 @@ ${extraContext}
       notices.push("⚠️ Självgranskningen hann inte göras.");
     }
   }
+
+  const unchecked = records.length ? unverifiedNumbers(answer, records, calculations) : [];
+  if (unchecked.length) notices.push(`⚠️ Dessa tal hittades inte i angivna källor, kontrollera dem: ${unchecked.join(", ")}`);
 
   // Källförteckningen byggs av de faktiska posterna som AI:n fick.
   const finalAnswer = renderResearchAnswer(answer, records, notices, plan.searches.length > 0);
