@@ -943,7 +943,19 @@
       label.textContent = sender === "user" ? "DU" : "ENZO";
 
       const content = document.createElement("div");
-      content.textContent = text;
+      const start = sender === "user" ? -1 : text.lastIndexOf("\n\nKällunderlag (kontrollera");
+      content.textContent = start < 0 ? text : text.slice(0, start);
+      if (start >= 0) {
+        for (const part of text.slice(start).split(/(https?:\/\/\S+)/)) {
+          if (!/^https?:/.test(part)) { content.append(part); continue; }
+          const link = document.createElement("a");
+          link.href = link.textContent = part;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.style.color = "#72eaff";
+          content.append(link);
+        }
+      }
 
       wrapper.appendChild(label);
       wrapper.appendChild(content);
