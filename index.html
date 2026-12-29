@@ -466,7 +466,7 @@
         <button type="button" class="nav-button" id="navChat" aria-current="page" aria-controls="chatPanel"><span class="nav-symbol" aria-hidden="true">◈</span> Chatt</button>
         <button type="button" class="nav-button" id="navPersonality" aria-controls="personalityPanel"><span class="nav-symbol" aria-hidden="true">◉</span> Personlighet</button>
         <hr>
-        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">▤</span> Minnen</button>
+        <button type="button" class="nav-button" id="navMemory" aria-controls="memoryPanel"><span class="nav-symbol" aria-hidden="true">▤</span> Minnen</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">◇</span> Projekt</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">☷</span> Uppdrag</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⌕</span> Research</button>
@@ -508,6 +508,17 @@
           <button class="primary" id="sendButton">Skicka</button>
         </div>
       </div>
+    </section>
+    <section id="memoryPanel" class="settings-panel" hidden aria-labelledby="memoryTitle">
+      <h1 id="memoryTitle">Minnen</h1>
+      <label class="muted"><input type="checkbox" id="memoryAuto"> Låt Enzo spara automatiskt (aldrig känsligt)</label>
+      <textarea id="memoryText" maxlength="2000" placeholder="Nytt minne..."></textarea>
+      <select id="memoryKind"><option value="">Typ: automatisk</option><option value="long">Långsiktig</option><option value="temporary">Tillfällig (7 dagar)</option></select>
+      <select id="memoryCategory"><option value="">Kategori: automatisk</option><option value="preference">Preferens</option><option value="goal">Mål</option><option value="project">Projekt</option><option value="personal">Personligt</option></select>
+      <div class="settings-actions"><button type="button" class="primary" id="memorySave">Spara minne</button><button type="button" class="secondary" id="memoryCancel">Rensa</button></div>
+      <p class="muted" id="memoryStatus" role="status"></p>
+      <textarea id="memorySearch" rows="1" placeholder="Sök eller filtrera, t.ex. projekt, utgånget, automatiskt"></textarea>
+      <div id="memoryList"></div>
     </section>
     <section id="personalityPanel" class="settings-panel" hidden aria-labelledby="personalityTitle">
       <h1 id="personalityTitle">Personlighet</h1>
@@ -692,12 +703,87 @@
     function selectView(view) {
       const isChat = view === "chat";
       chatPanel.style.display = isChat ? "block" : "none";
-      personalityPanel.hidden = isChat;
+      personalityPanel.hidden = view !== "personality";
+      memoryPanel.hidden = view !== "memory";
+      navMemory.removeAttribute("aria-current");
       navChat.removeAttribute("aria-current");
       navPersonality.removeAttribute("aria-current");
-      (isChat ? navChat : navPersonality).setAttribute("aria-current", "page");
-      if (!isChat) loadPersonality();
+      ({ chat: navChat, personality: navPersonality, memory: navMemory })[view].setAttribute("aria-current", "page");
+      if (view === "personality") loadPersonality();
+      if (view === "memory") memoryCall({ action: "memory_list" });
     }
+
+    const $ = id => document.getElementById(id);
+    const navMemory = $("navMemory"), memoryPanel = $("memoryPanel");
+    let memories = [], editId = null;
+
+    async function memoryCall(body) {
+      try {
+        let result = await apiRequest(body, true);
+        if (result.needsApproval) {
+          if (!confirm(result.warnings.join("\n") + "\n\nSpara ändå?")) return false;
+          result = await apiRequest({ ...body, approved: true }, true);
+        }
+        if (body.action !== "memory_list") result = await apiRequest({ action: "memory_list" }, true);
+        memories = result.memories;
+        $("memoryAuto").checked = result.autoSave;
+        $("memoryStatus").textContent = memories.length + " minnen";
+        drawMemories();
+        return true;
+      } catch (error) {
+        $("memoryStatus").textContent = error.message;
+        if (error.message.includes("logga in")) showLogin();
+        return false;
+      }
+    }
+
+    function clearMemoryForm() {
+      editId = null;
+      $("memoryText").value = $("memoryKind").value = $("memoryCategory").value = "";
+    }
+
+    function drawMemories() {
+      const filter = $("memorySearch").value.toLowerCase();
+      const names = { preference: "preferens", goal: "mål", project: "projekt", personal: "personligt" };
+      const date = t => t ? new Date(t * 1000).toLocaleDateString("sv-SE") : "okänt";
+      $("memoryList").replaceChildren();
+      for (const m of memories) {
+        const info = `${names[m.category] || m.category} · ${m.kind === "temporary" ? "tillfällig" : "långsiktig"}${m.expires_at && m.expires_at * 1000 < Date.now() ? " · utgånget" : ""} · skapat ${date(m.created_at)} · ${m.source || "äldre minne"}${m.reason ? " (" + m.reason + ")" : ""}`;
+        if (!(m.content + " " + info).toLowerCase().includes(filter)) continue;
+        const row = document.createElement("div"), text = document.createElement("div"), meta = document.createElement("div");
+        row.className = "message";
+        text.textContent = m.content;
+        meta.className = "muted";
+        meta.textContent = info;
+        row.append(text, meta);
+        for (const [label, run] of [["Redigera", () => {
+          editId = m.id;
+          $("memoryText").value = m.content;
+          $("memoryKind").value = m.kind || "long";
+          $("memoryCategory").value = m.category;
+          $("memoryText").focus();
+        }], ["Radera", () => {
+          if (confirm("Radera minnet för alltid?")) memoryCall({ action: "memory_delete", id: m.id });
+        }]]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "copy-button";
+          button.textContent = label;
+          button.addEventListener("click", run);
+          row.append(button);
+        }
+        $("memoryList").append(row);
+      }
+    }
+
+    navMemory.addEventListener("click", () => selectView("memory"));
+    $("memorySearch").addEventListener("input", drawMemories);
+    $("memoryCancel").addEventListener("click", clearMemoryForm);
+    $("memoryAuto").addEventListener("change", e => memoryCall({ action: "memory_auto", enabled: e.target.checked }));
+    $("memorySave").addEventListener("click", async () => {
+      const ok = await memoryCall({ action: "memory_save", id: editId ?? undefined, content: $("memoryText").value, kind: $("memoryKind").value, category: $("memoryCategory").value });
+      if (ok) clearMemoryForm();
+    });
 
     navChat.addEventListener("click", () => selectView("chat"));
     navPersonality.addEventListener("click", () => selectView("personality"));
@@ -1044,4 +1130,3 @@
   </script>
 </body>
 </html>
-Svaret är klart
