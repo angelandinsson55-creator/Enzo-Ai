@@ -1145,6 +1145,48 @@
       $("removeAttachment").hidden=false;
       selectView("chat");messageInput.focus();
     }
+    let lastExportable = "";
+    function validDraft(file) {
+      return !!file && typeof file.name === "string" && /^[\p{L}\p{N}][\p{L}\p{N} _-]{0,79}$/u.test(file.name) &&
+        ["txt", "md"].includes(file.format) && typeof file.content === "string" &&
+        file.content.length > 0 && file.content.length <= FILE_MAX_CHARS;
+    }
+    function addFileButtons(bubble, file) {
+      const status = document.createElement("span");
+      status.className = "muted";
+      status.setAttribute("role", "status");
+      const button = (label, run) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "copy-button";
+        b.style.marginRight = "8px";
+        b.textContent = label;
+        b.addEventListener("click", run);
+        bubble.append(b);
+      };
+      button("Ladda ner " + file.format.toUpperCase(), () => {
+        if (!getToken()) return;
+        const href = URL.createObjectURL(new Blob([file.content], { type: "text/plain;charset=utf-8" }));
+        const a = document.createElement("a");
+        a.href = href;
+        a.download = file.name + "." + file.format;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 30000);
+        status.textContent = "Nedladdning begärd.";
+      });
+      button("Spara i Filer", () => {
+        if (!getToken()) return;
+        if (fileBusy) { alert("Vänta tills filåtgärden är klar."); return; }
+        if (!fileCanDiscard()) return;
+        setFileDraft(file.name, file.format, file.content);
+        selectView("files");
+        fileStatusMessage("Filutkast öppnat. Klicka på Spara fil för att lagra det.");
+      });
+      bubble.append(status);
+    }
+
     function saveAnswerDraft(text) {
       if(!getToken())return;
       if(fileBusy){alert("Vänta tills filåtgärden är klar.");return;}
@@ -1156,7 +1198,7 @@
       fileStatusMessage("Svar infogat i filutkastet. Välj namn och klicka på Spara fil.");
     }
     function resetFilesOnLogout() {
-      fileEpoch++;fileBusy=false;fileRows=[];fileCurrent=null;
+      fileEpoch++;fileBusy=false;fileRows=[];fileCurrent=null;lastExportable="";
       filesPanel.hidden=true;
       $("fileSearch").value="";$("fileFilter").value="active";
       $("fileReportSelect").replaceChildren();
@@ -1730,7 +1772,8 @@
         const result = await apiRequest({
           message,
           documentText,
-          history: chatHistory
+          history: chatHistory,
+          previousAnswer: lastExportable.slice(0, FILE_MAX_CHARS + 1)
         }, true);
 
         if(!chatActive())return;
@@ -1742,11 +1785,14 @@
 
         loading.remove();
 
-        addMessage(
+        const file = validDraft(result.file) ? result.file : null;
+        const bubble = addMessage(
           result.reply || "Enzo gav inget svar.",
           "assistant",
-          typeof result.reply==="string" && !!result.reply.trim()
+          !file && typeof result.reply === "string" && !!result.reply.trim()
         );
+        if (file) addFileButtons(bubble, file);
+        lastExportable = file ? file.content : (result.reply || "");
 
         documentText = "";
         documentName = "";
@@ -1786,6 +1832,3 @@
   </script>
 </body>
 </html>
-
-
-
