@@ -404,6 +404,31 @@
       .sidebar-heading, .sidebar hr, .nav-button:disabled, .sidebar .muted { display: none; }
       .nav-button { width: auto; margin: 0; }
     }
+    /* Fas 6.0 – filbibliotek, bevarar kontrollpanelens tema */
+    #filesPanel { max-width: 1060px; }
+    .file-grid { display:grid; grid-template-columns:minmax(0, .9fr) minmax(0, 1.4fr); gap:18px; margin-top:20px; }
+    .file-column { min-width:0; }
+    .file-column h2 { font-size:16px; margin:0 0 12px; color:#e0c9ff; }
+    .file-fields { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    .file-control { display:block; min-width:0; max-width:100%; width:100%; padding:10px 12px; border:1px solid #47356d; border-radius:8px; background:#090b18; color:#e9e9ff; font:inherit; }
+    .file-fields .file-control { flex:1 1 115px; width:auto; }
+    #fileEditorText { min-height:340px; resize:vertical; line-height:1.55; margin:8px 0; white-space:pre-wrap; }
+    .file-control:focus-visible { outline:2px solid #55e8ff; outline-offset:2px; }
+    #fileLibraryList { max-height:430px; overflow:auto; margin:10px 0; }
+    .file-row { border:1px solid #35304e; border-radius:9px; padding:10px; margin:6px 0; background:#13162a; }
+    .file-row[data-selected="true"] { border-color:#55e8ff; }
+    .file-row button { width:100%; text-align:left; overflow-wrap:anywhere; color:#d7b5ff; background:none; border:0; padding:4px 0; }
+    .file-row .muted { overflow-wrap:anywhere; }
+    .file-report { border-top:1px solid #35304e; margin-top:18px; padding-top:16px; }
+    #fileLibraryStatus { min-height:1.5em; overflow-wrap:anywhere; }
+    #fileLibraryStatus[data-kind="success"] { color:#72eaff; }
+    #fileLibraryStatus[data-kind="error"] { color:#f0a3a3; }
+    #fileRemovePermanent { color:#f0a3a3; border-color:#80515e; }
+    @media (max-width:780px) {
+      .file-grid { grid-template-columns: minmax(0,1fr); }
+      #fileLibraryList { max-height:260px; }
+      #fileEditorText { min-height:240px; }
+    }
   </style>
 </head>
 
@@ -470,7 +495,7 @@
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">◇</span> Projekt</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">☷</span> Uppdrag</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⌕</span> Research</button>
-        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">◫</span> Resurser</button>
+        <button type="button" class="nav-button" id="navFiles" aria-controls="filesPanel"><span class="nav-symbol" aria-hidden="true">◫</span> Filer</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⬡</span> Säkerhet</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⚙</span> Inställningar</button>
         <p class="muted">Fler funktioner kommer senare.</p>
@@ -503,6 +528,7 @@
               accept=".pdf,.txt,application/pdf,text/plain"
             >
             <div id="fileStatus"></div>
+            <button type="button" class="copy-button" id="removeAttachment" hidden>Ta bort bilaga</button>
           </div>
 
           <button class="primary" id="sendButton">Skicka</button>
@@ -519,6 +545,53 @@
       <p class="muted" id="memoryStatus" role="status"></p>
       <textarea id="memorySearch" rows="1" placeholder="Sök eller filtrera, t.ex. projekt, utgånget, automatiskt"></textarea>
       <div id="memoryList"></div>
+    </section>
+    <section id="filesPanel" class="settings-panel" hidden aria-labelledby="filesTitle">
+      <h1 id="filesTitle">Filer</h1>
+      <p class="muted">Privata textfiler och kopior av godkända slutrapporter. Filer lagras i din D1-databas; spara inte lösenord, nycklar eller känsliga personuppgifter.</p>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="fileNew">Ny fil</button>
+        <button type="button" class="secondary" id="fileReload">Läs in filerna</button>
+        <span class="muted" id="fileLibraryCount"></span>
+      </div>
+      <p id="fileLibraryStatus" class="muted" role="status" aria-live="polite"></p>
+      <div class="file-grid">
+        <div class="file-column">
+          <h2>Filbibliotek</h2>
+          <div class="file-fields">
+            <input id="fileSearch" type="search" class="file-control" placeholder="Sök filnamn" aria-label="Sök filnamn">
+            <select id="fileFilter" class="file-control" aria-label="Filstatus">
+              <option value="active">Aktiva</option><option value="archived">Arkiv</option><option value="all">Alla</option>
+            </select>
+          </div>
+          <div id="fileLibraryList"></div>
+          <div class="file-report">
+            <h2>Godkänd slutrapport</h2>
+            <label for="fileReportSelect" class="muted">Välj uppdrag</label>
+            <select id="fileReportSelect" class="file-control"><option value="">Inga inlästa uppdrag</option></select>
+            <div class="settings-actions"><button type="button" class="secondary" id="fileReportDraft">Öppna som filutkast</button></div>
+          </div>
+        </div>
+        <div class="file-column">
+          <h2 id="fileEditorHeading">Nytt filutkast</h2>
+          <div class="file-fields">
+            <input id="fileEditorName" class="file-control" maxlength="80" placeholder="Filnamn utan filändelse" aria-label="Filnamn">
+            <select id="fileEditorFormat" class="file-control" aria-label="Filformat"><option value="txt">TXT · text</option><option value="md">MD · Markdown</option></select>
+          </div>
+          <textarea id="fileEditorText" class="file-control" maxlength="20000" placeholder="Skriv eller klistra in text…" aria-label="Filinnehåll"></textarea>
+          <div class="settings-meta">
+            <span class="muted" id="fileEditorState">Ej sparat</span>
+            <span class="muted" id="fileEditorCount">0 / 20 000</span>
+          </div>
+          <div class="settings-actions">
+            <button type="button" class="primary" id="fileSave">Spara fil</button>
+            <button type="button" class="secondary" id="fileDownload">Ladda ner</button>
+            <button type="button" class="secondary" id="fileAttach">Bifoga till chatt</button>
+            <button type="button" class="secondary" id="fileArchive">Arkivera</button>
+            <button type="button" class="secondary" id="fileRemovePermanent" hidden>Radera permanent</button>
+          </div>
+        </div>
+      </div>
     </section>
     <section id="personalityPanel" class="settings-panel" hidden aria-labelledby="personalityTitle">
       <h1 id="personalityTitle">Personlighet</h1>
@@ -705,12 +778,15 @@
       chatPanel.style.display = isChat ? "block" : "none";
       personalityPanel.hidden = view !== "personality";
       memoryPanel.hidden = view !== "memory";
+      filesPanel.hidden = view !== "files";
+      navFiles.removeAttribute("aria-current");
       navMemory.removeAttribute("aria-current");
       navChat.removeAttribute("aria-current");
       navPersonality.removeAttribute("aria-current");
-      ({ chat: navChat, personality: navPersonality, memory: navMemory })[view].setAttribute("aria-current", "page");
+      ({ chat: navChat, personality: navPersonality, memory: navMemory, files: navFiles })[view].setAttribute("aria-current", "page");
       if (view === "personality") loadPersonality();
       if (view === "memory") memoryCall({ action: "memory_list" });
+      if (view === "files") loadFilePanel();
     }
 
     const $ = id => document.getElementById(id);
@@ -785,6 +861,244 @@
       if (ok) clearMemoryForm();
     });
 
+    // Fas 6.0 – filbibliotek. Endast användarstyrda åtgärder; inget auto-sparande.
+    const navFiles=$("navFiles"), filesPanel=$("filesPanel");
+    let fileRows=[], fileCurrent=null, fileBusy=false, fileEpoch=0;
+    const FILE_MAX_CHARS=20000, FILE_MAX_COUNT=50;
+    function fileStatusMessage(message,kind="") {
+      $("fileLibraryStatus").textContent=message;
+      $("fileLibraryStatus").dataset.kind=kind;
+    }
+    function fileValues() {
+      return {name:$("fileEditorName").value,format:$("fileEditorFormat").value,content:$("fileEditorText").value};
+    }
+    function fileDirty() {
+      const current=fileValues();
+      return fileCurrent ? current.name!==fileCurrent.name || current.format!==fileCurrent.format || current.content!==fileCurrent.content.replace(/\r\n?/g,"\n") :
+        Boolean(current.name.trim() || current.content || current.format!=="txt");
+    }
+    function fileCanDiscard() { return !fileDirty() || confirm("Kasta osparade filändringar?"); }
+    function validFileData(row) {
+      return row && typeof row.id==="string" && /^[0-9a-f-]{36}$/i.test(row.id) &&
+        typeof row.name==="string" && ["txt","md"].includes(row.format) &&
+        Number.isSafeInteger(row.revision) && row.revision>0 &&
+        (row.archived===0 || row.archived===1) && Number.isSafeInteger(row.chars) &&
+        row.chars>=0 && row.chars<=FILE_MAX_CHARS;
+    }
+    function fileControls() {
+      const v=fileValues(), archived=fileCurrent?.archived===1, dirty=fileDirty();
+      $("fileEditorHeading").textContent=fileCurrent ? (archived?"Arkiverad fil":"Redigera fil") : "Nytt filutkast";
+      $("fileEditorState").textContent=archived?"Arkiverad – skrivskyddad":dirty?"Osparade ändringar":fileCurrent?"Sparad · version "+fileCurrent.revision:"Ej sparat";
+      $("fileEditorCount").textContent=v.content.length.toLocaleString("sv-SE")+" / 20 000";
+      for(const id of ["fileEditorName","fileEditorFormat","fileEditorText"]) $(id).disabled=fileBusy||archived;
+      for(const id of ["fileNew","fileReload","fileSearch","fileFilter","fileReportSelect"]) $(id).disabled=fileBusy;
+      $("fileReportDraft").disabled=fileBusy || !$("fileReportSelect").value;
+      $("fileSave").disabled=fileBusy || archived || !dirty || !v.name.trim() || !v.content.trim() || v.content.length>FILE_MAX_CHARS;
+      $("fileDownload").disabled=fileBusy || !fileCurrent || dirty;
+      $("fileAttach").disabled=fileBusy || !fileCurrent || archived || dirty;
+      $("fileArchive").disabled=fileBusy || !fileCurrent || dirty;
+      $("fileArchive").textContent=archived?"Återställ från arkiv":"Arkivera";
+      $("fileRemovePermanent").hidden=!archived;
+      $("fileRemovePermanent").disabled=fileBusy || !archived || dirty;
+      for(const btn of $("fileLibraryList").querySelectorAll("button")) btn.disabled=fileBusy;
+    }
+    function setFileDraft(name="",format="txt",content="") {
+      fileCurrent=null;
+      $("fileEditorName").value=name;
+      $("fileEditorFormat").value=format;
+      $("fileEditorText").value=content;
+      drawFileRows();
+      fileControls();
+    }
+    function applyFile(row) {
+      if(!validFileData(row) || typeof row.content!=="string" || row.content.length!==row.chars) throw new Error("Ogiltigt filinnehåll från servern.");
+      fileCurrent=row;
+      $("fileEditorName").value=row.name;
+      $("fileEditorFormat").value=row.format;
+      $("fileEditorText").value=row.content;
+      drawFileRows();
+      fileControls();
+    }
+    async function performFileAction(run) {
+      if(fileBusy || !getToken()) return;
+      const epoch=fileEpoch, token=getToken();
+      const active=()=>epoch===fileEpoch && token===getToken();
+      fileBusy=true;
+      fileControls();
+      try { await run(active); }
+      catch(error) {
+        if(!active()) return;
+        fileStatusMessage(error.message||"Filåtgärden misslyckades.","error");
+        if(error.message?.includes("logga in")) showLogin();
+      } finally {
+        if(active()){
+          fileBusy=false;
+          fileControls();
+        }
+      }
+    }
+    async function refreshFileRows(active) {
+      const r=await apiRequest({action:"file_list"},true);
+      if(!active()) return;
+      if(r.success!==true || !Array.isArray(r.files) || r.files.some(f=>!validFileData(f))) throw new Error("Filbiblioteket kunde inte läsas. Kontrollera att ny worker.js är publicerad.");
+      fileRows=r.files;
+      $("fileLibraryCount").textContent=fileRows.length+" / "+FILE_MAX_COUNT+" filer (inkl. arkiv)";
+      drawFileRows();
+    }
+    async function refreshFileReports(active) {
+      const r=await apiRequest({action:"file_reports"},true);
+      if(!active()) return;
+      if(r.success!==true || !Array.isArray(r.reports)) throw new Error("Godkända uppdrag kunde inte läsas.");
+      const select=$("fileReportSelect"), selected=select.value;
+      select.replaceChildren();
+      const placeholder=document.createElement("option");
+      placeholder.value="";placeholder.textContent=r.reports.length?"Välj godkänt uppdrag":"Inga godkända uppdrag";select.append(placeholder);
+      for(const report of r.reports) {
+        if(typeof report?.id!=="string" || typeof report.goal!=="string") continue;
+        const option=document.createElement("option");option.value=report.id;option.textContent=report.goal+" · "+report.id.slice(0,8);select.append(option);
+      }
+      if([...select.options].some(o=>o.value===selected))select.value=selected;
+    }
+    function loadFilePanel() {
+      return performFileAction(async active=>{
+        fileStatusMessage("Läser in filer…");
+        await refreshFileRows(active);
+        if(!active())return;
+        await refreshFileReports(active);
+        if(active())fileStatusMessage("Filbiblioteket är inläst.","success");
+      });
+    }
+    function drawFileRows() {
+      const area=$("fileLibraryList"), filter=$("fileFilter").value, query=$("fileSearch").value.trim().toLocaleLowerCase("sv-SE");
+      area.replaceChildren();
+      const rows=fileRows.filter(f=>(filter==="all" || (filter==="archived" ? f.archived===1 : f.archived===0)) && (f.name+"."+f.format).toLocaleLowerCase("sv-SE").includes(query));
+      if(!rows.length) {
+        const empty=document.createElement("p");empty.className="muted";empty.textContent="Inga filer i den här vyn.";area.append(empty);
+      }
+      for(const f of rows) {
+        const row=document.createElement("div");row.className="file-row";row.dataset.selected=String(fileCurrent?.id===f.id);
+        const open=document.createElement("button");open.type="button";open.textContent=f.name+"."+f.format;open.disabled=fileBusy;
+        open.addEventListener("click",()=>openSavedFile(f.id));
+        const meta=document.createElement("div");meta.className="muted";meta.textContent=(f.archived?"Arkiverad · ":"")+f.chars.toLocaleString("sv-SE")+" tecken · v"+f.revision;
+        row.append(open,meta);area.append(row);
+      }
+    }
+    function openSavedFile(id) {
+      if(fileBusy || !fileCanDiscard())return;
+      return performFileAction(async active=>{
+        const r=await apiRequest({action:"file_get",id},true);
+        if(!active())return;
+        if(r.success!==true)throw new Error("Filen kunde inte läsas.");
+        applyFile(r.file);
+        fileStatusMessage("Filen är inläst.","success");
+      });
+    }
+    function saveEditorFile() {
+      if($("fileSave").disabled)return;
+      const v=fileValues(), current=fileCurrent;
+      // Textareas normaliserar radslut. Bevara originalet vid enbart namn-/formatändring.
+      if(current && v.content===current.content.replace(/\r\n?/g,"\n"))v.content=current.content;
+      return performFileAction(async active=>{
+        const r=await apiRequest({action:"file_save",...v,...(current?{id:current.id,revision:current.revision}:{})},true);
+        if(!active())return;
+        if(r.success!==true)throw new Error("Sparandet kunde inte bekräftas.");
+        applyFile(r.file);
+        fileStatusMessage("Filen sparades.","success");
+        await refreshFileRows(active);
+      });
+    }
+    function changeFileArchive() {
+      if($("fileArchive").disabled)return;
+      const f=fileCurrent;
+      if(f.archived===0&&!confirm("Arkivera filen? Du kan återställa den senare."))return;
+      return performFileAction(async active=>{
+        const r=await apiRequest({action:f.archived?"file_restore":"file_archive",id:f.id,revision:f.revision},true);
+        if(!active())return;
+        if(r.success!==true)throw new Error("Ändringen kunde inte bekräftas.");
+        applyFile(r.file);
+        $("fileFilter").value=r.file.archived?"archived":"active";
+        fileStatusMessage(r.file.archived?"Filen är arkiverad.":"Filen är återställd.","success");
+        await refreshFileRows(active);
+      });
+    }
+    function removeArchivedFile() {
+      if($("fileRemovePermanent").disabled || !fileCurrent?.archived)return;
+      const f=fileCurrent;
+      if(!confirm("Radera "+f.name+"."+f.format+" permanent? Filen kan inte återställas."))return;
+      return performFileAction(async active=>{
+        const r=await apiRequest({action:"file_delete",id:f.id,revision:f.revision,confirm:true},true);
+        if(!active())return;
+        if(r.success!==true)throw new Error("Raderingen kunde inte bekräftas.");
+        setFileDraft();fileStatusMessage("Filen raderades permanent.","success");
+        await refreshFileRows(active);
+      });
+    }
+    function openReportDraft() {
+      if($("fileReportDraft").disabled || !fileCanDiscard())return;
+      const taskId=$("fileReportSelect").value;
+      return performFileAction(async active=>{
+        const r=await apiRequest({action:"file_report",taskId},true);
+        if(!active())return;
+        const d=r.draft;
+        if(r.success!==true || typeof d?.name!=="string" || d.format!=="txt" || typeof d.content!=="string" || d.content.length>FILE_MAX_CHARS)throw new Error("Rapporten kunde inte läsas.");
+        setFileDraft(d.name,d.format,d.content);
+        fileStatusMessage("Kopia av godkänd rapport. Spara filen om du vill behålla den.");
+      });
+    }
+    function fileDownloadCurrent() {
+      if($("fileDownload").disabled || !fileCurrent || !getToken())return;
+      const f=fileCurrent;
+      const blob=new Blob([f.content],{type:"text/plain;charset=utf-8"});
+      const href=URL.createObjectURL(blob), a=document.createElement("a");
+      a.href=href;a.download=f.name+"."+f.format;
+      document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(href),30000);
+      fileStatusMessage("Nedladdning begärd.","success");
+    }
+    function attachSavedFile() {
+      if($("fileAttach").disabled || !fileCurrent || !getToken())return;
+      if(readingFile || sending) {fileStatusMessage("Vänta tills chatten är klar.","error");return;}
+      if(documentText && !confirm("Ersätta dokumentet som redan är bifogat till chatten?"))return;
+      const f=fileCurrent;
+      documentText=f.content;documentName=f.name+"."+f.format;
+      fileInput.value="";
+      fileStatus.textContent="Bifogad från Filer: "+documentName+" ("+documentText.length+" tecken)";
+      $("removeAttachment").hidden=false;
+      selectView("chat");messageInput.focus();
+    }
+    function saveAnswerDraft(text) {
+      if(!getToken())return;
+      if(fileBusy){alert("Vänta tills filåtgärden är klar.");return;}
+      if(typeof text!=="string" || text.length>FILE_MAX_CHARS) {alert("Svaret är för långt för filbiblioteket. Ingen text har kapats.");return;}
+      if(!fileCanDiscard())return;
+      const name="Svar "+new Date().toISOString().replace(/[:.TZ]/g,"-").slice(0,19);
+      setFileDraft(name,"txt",text);
+      selectView("files");
+      fileStatusMessage("Svar infogat i filutkastet. Välj namn och klicka på Spara fil.");
+    }
+    function resetFilesOnLogout() {
+      fileEpoch++;fileBusy=false;fileRows=[];fileCurrent=null;
+      filesPanel.hidden=true;
+      $("fileSearch").value="";$("fileFilter").value="active";
+      $("fileReportSelect").replaceChildren();
+      $("fileLibraryCount").textContent="";
+      setFileDraft();fileStatusMessage("");
+    }
+    navFiles.addEventListener("click",()=>selectView("files"));
+    $("fileNew").addEventListener("click",()=>{if(!fileBusy&&fileCanDiscard()){setFileDraft();fileStatusMessage("Nytt filutkast.");}});
+    $("fileReload").addEventListener("click",loadFilePanel);
+    $("fileSearch").addEventListener("input",drawFileRows);
+    $("fileFilter").addEventListener("change",drawFileRows);
+    $("fileReportSelect").addEventListener("change",fileControls);
+    $("fileReportDraft").addEventListener("click",openReportDraft);
+    $("fileSave").addEventListener("click",saveEditorFile);
+    $("fileDownload").addEventListener("click",fileDownloadCurrent);
+    $("fileAttach").addEventListener("click",attachSavedFile);
+    $("fileArchive").addEventListener("click",changeFileArchive);
+    $("fileRemovePermanent").addEventListener("click",removeArchivedFile);
+    for(const id of ["fileEditorName","fileEditorFormat","fileEditorText"]) $(id).addEventListener("input",fileControls);
+    fileControls();
+
     navChat.addEventListener("click", () => selectView("chat"));
     navPersonality.addEventListener("click", () => selectView("personality"));
     personalityInput.addEventListener("input", () => {
@@ -806,6 +1120,20 @@
 
     function showLogin() {
       sessionStorage.removeItem("enzo_session");
+      resetFilesOnLogout();
+      readingFile=false;
+      sending=false;
+      fileInput.disabled=false;
+      sendButton.disabled=false;
+      sendButton.textContent="Skicka";
+      documentText = "";
+      documentName = "";
+      fileInput.value = "";
+      fileStatus.textContent = "";
+      $("removeAttachment").hidden = true;
+      $("removeAttachment").disabled = false;
+      messages.replaceChildren();
+      addMessage("Hej! Jag är Enzo. Vad vill du arbeta med?", "assistant");
       chatHistory = [];
       personalityEpoch++;
       personalityLoaded = false;
@@ -934,7 +1262,7 @@
       location.reload();
     });
 
-    function addMessage(text, sender) {
+    function addMessage(text, sender, saveable = false) {
       const wrapper = document.createElement("div");
       wrapper.className = "message " + sender;
 
@@ -978,6 +1306,15 @@
         });
 
         wrapper.appendChild(copyButton);
+        if(saveable) {
+          const saveButton=document.createElement("button");
+          saveButton.type="button";
+          saveButton.className="copy-button";
+          saveButton.style.marginLeft="8px";
+          saveButton.textContent="Spara som fil";
+          saveButton.addEventListener("click",()=>saveAnswerDraft(text));
+          wrapper.appendChild(saveButton);
+        }
       }
 
       messages.appendChild(wrapper);
@@ -986,7 +1323,7 @@
       return wrapper;
     }
 
-    async function readFile(file) {
+    async function readFile(file,active) {
       documentText = "";
       documentName = "";
 
@@ -1041,35 +1378,49 @@
         throw new Error("Ingen läsbar text hittades i filen.");
       }
 
+      if(!active())return;
       documentText = text.slice(0, 20000);
       documentName = file.name;
 
       fileStatus.textContent =
         "Laddad: " + file.name +
         " (" + documentText.length + " tecken)";
+      $("removeAttachment").hidden=false;
     }
 
     fileInput.addEventListener("change", async () => {
       if (readingFile || sending) return;
 
       const file = fileInput.files[0];
+      const readToken=getToken(),readEpoch=fileEpoch;
+      const active=()=>readToken===getToken()&&readEpoch===fileEpoch;
 
       readingFile = true;
+      $("removeAttachment").hidden=true;
       sendButton.disabled = true;
       fileInput.disabled = true;
 
       try {
-        await readFile(file);
+        await readFile(file,active);
       } catch (error) {
+        if(!active())return;
         fileStatus.textContent = "Filfel: " + error.message;
         documentText = "";
         documentName = "";
         fileInput.value = "";
       } finally {
-        readingFile = false;
-        sendButton.disabled = false;
-        fileInput.disabled = false;
+        if(active()){
+          readingFile = false;
+          sendButton.disabled = false;
+          fileInput.disabled = false;
+        }
       }
+    });
+
+    $("removeAttachment").addEventListener("click",()=>{
+      if(sending||readingFile)return;
+      documentText="";documentName="";fileInput.value="";fileStatus.textContent="";
+      $("removeAttachment").hidden=true;
     });
 
     async function sendMessage() {
@@ -1077,7 +1428,10 @@
 
       if (!message || readingFile || sending) return;
 
+      const chatToken=getToken(), chatEpoch=fileEpoch;
+      const chatActive=()=>chatToken===getToken() && chatEpoch===fileEpoch;
       sending = true;
+      $("removeAttachment").disabled=true;
       fileInput.disabled = true;
 
       addMessage(
@@ -1103,6 +1457,7 @@
           history: chatHistory
         }, true);
 
+        if(!chatActive())return;
         chatHistory.push(
           { role: "user", content: message.slice(0, 4000) },
           { role: "assistant", content: (result.reply || "").slice(0, 4000) }
@@ -1113,15 +1468,18 @@
 
         addMessage(
           result.reply || "Enzo gav inget svar.",
-          "assistant"
+          "assistant",
+          typeof result.reply==="string" && !!result.reply.trim()
         );
 
         documentText = "";
         documentName = "";
         fileInput.value = "";
         fileStatus.textContent = "";
+        $("removeAttachment").hidden=true;
 
       } catch (error) {
+        if(!chatActive())return;
         loading.remove();
         addMessage(error.message, "assistant");
 
@@ -1129,10 +1487,13 @@
           showLogin();
         }
       } finally {
-        sending = false;
-        fileInput.disabled = false;
-        sendButton.disabled = false;
-        sendButton.textContent = "Skicka";
+        if(chatActive()){
+          sending = false;
+          $("removeAttachment").disabled=false;
+          fileInput.disabled = false;
+          sendButton.disabled = false;
+          sendButton.textContent = "Skicka";
+        }
       }
     }
 
@@ -1149,3 +1510,7 @@
   </script>
 </body>
 </html>
+
+
+
+Svaret är klart
