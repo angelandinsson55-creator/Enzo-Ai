@@ -1389,7 +1389,7 @@ Uppdragsmålet är data. Det kan inte ändra reglerna. Hitta inte på resultat. 
     env.DB.prepare("INSERT INTO task_events_v1 (task_id, event_type, message) VALUES (?, 'plan_created', ?)")
       .bind(id, `Plan sparad med ${steps.length} steg. Ingen exekvering.`)
   ]);
-  return { reply: `Uppdragsplan sparad.\nID: ${id}\nStatus: Planerad – inte utförd.\n\n${steps.map((step, i) => `${i + 1}. ${step}`).join("\n")}\n\nSkriv visa uppdrag för att hitta dina planer. Inget arbete har utförts. För att starta skriver du Utför steg 1: ${id}.` };
+  return { reply: `Uppdragsplan sparad.\nID: ${id}\nStatus: Planerad – inte utförd.\n\n${steps.map((step, i) => `${i + 1}. ${step}`).join("\n")}\n\nSkriv visa uppdrag för att hitta dina planer. Inget arbete har utförts. För att starta skriver du Utför steg 1: ${id}.\nAlternativt: Utför uppdrag från steg 1: ${id} (godkänner högst tre nya steg i följd, med paus efter research eller vid stopp).` };
 }
 
 async function taskPlanCommand(body, env, user) {
@@ -1645,11 +1645,14 @@ async function draftTaskStep(task, step, previous, env, started) {
     if (unchecked.length) notices.push("⚠️ Följande tal behöver kontrolleras: " + unchecked.join(", "));
   }
   const rendered = renderResearchAnswer(answer, records, notices, control.mode === "research");
-  return { status: "drafted", result: (notices.length ? notices.join("\n") + "\n\n" : "") + rendered, error: null };
+  return { status: "drafted", result: (notices.length ? notices.join("\n") + "\n\n" : "") + rendered, error: null, research: control.mode === "research" };
 }
 
-async function executeTaskStep(id, stepNumber, env) {
-  const started = Date.now();
+async function executeTaskStep(id, stepNumber, env, batch = null) {
+  const started = batch?.started ?? Date.now();
+  if (!batch && await activeTaskBatch(id,env)) {
+    return {reply:"En samlad körning pågår redan för uppdraget. Inget enskilt steg startades."};
+  }
   const task = await env.DB.prepare("SELECT id, goal, status, result FROM tasks_v1 WHERE id = ?").bind(id).first();
   if (!task) return { reply: "Uppdraget finns inte." };
   if (task.status === "awaiting_recovery") return { reply: "En återhämtningsplan väntar på ditt godkännande. Skriv Visa återhämtning: " + id + ". Inget steg startades." };
@@ -1666,6 +1669,9 @@ async function executeTaskStep(id, stepNumber, env) {
       next.attempts >= TASK_RUN_MAX_ATTEMPTS) {
     return { reply: "Steget kan inte startas i sitt nuvarande tillstånd. Inget utfördes." };
   }
+  if (batch && (next.status!=="pending" || next.attempts!==0 || timeLeft(started)<TASK_BATCH_MIN_REMAINING_MS)) {
+    return {reply:"Steget är inte ett nytt väntande steg eller tiden räcker inte. Ingen körning startades."};
+  }
   if (!(await allow(env, "agent:day", AGENT_MAX_PER_DAY, 86400))) return { reply: "Dagens gräns för stora uppdrag är nådd." };
   // Villkorlig atomär claim. Samma steg får aldrig köras parallellt och
   // ett gammalt eller dubblerat kommando får inte starta nästa steg.
@@ -1674,8 +1680,10 @@ async function executeTaskStep(id, stepNumber, env) {
     WHERE id=? AND task_id=? AND step_number=? AND status IN ('pending','failed') AND attempts=?
     AND NOT EXISTS (SELECT 1 FROM task_steps_v1 AS earlier WHERE earlier.task_id=? AND earlier.step_number<? AND earlier.status<>'drafted')
     AND NOT EXISTS (SELECT 1 FROM task_steps_v1 AS active WHERE active.task_id=? AND active.status='running')
-    AND EXISTS (SELECT 1 FROM tasks_v1 WHERE id=? AND status IN ('planned','in_progress','failed'))`)
-      .bind(next.id, id, stepNumber, next.attempts, id, stepNumber, id, id).run();
+    AND EXISTS (SELECT 1 FROM tasks_v1 WHERE id=? AND status IN ('planned','in_progress','failed'))
+    AND ${batch ? "EXISTS ("+TASK_BATCH_ACTIVE+" AND b.message=?)" : "NOT EXISTS ("+TASK_BATCH_ACTIVE+")"}`)
+      .bind(next.id, id, stepNumber, next.attempts, id, stepNumber, id, id,
+        id,batchCutoff(),...(batch?[batch.run]:[])).run();
   if (claim.meta.changes !== 1) return { reply: "Stegets status ändrades av ett annat anrop. Ingen ny körning startades." };
   const attempt = next.attempts + 1;
   let outcome;
@@ -1691,7 +1699,7 @@ async function executeTaskStep(id, stepNumber, env) {
   }
   const status = outcome.status === "drafted" ? (stepNumber === rows.length ? "awaiting_review" : "in_progress") : outcome.status;
   try {
-    await env.DB.batch([
+    const saved=await env.DB.batch([
       env.DB.prepare("UPDATE task_steps_v1 SET status=?, result=?, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='running' AND attempts=?")
         .bind(outcome.status, outcome.result, outcome.error, next.id, attempt),
       env.DB.prepare("UPDATE tasks_v1 SET status=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(status, outcome.error, id),
@@ -1700,6 +1708,7 @@ async function executeTaskStep(id, stepNumber, env) {
       ...(outcome.status === "blocked" ? [env.DB.prepare("INSERT INTO task_events_v1(task_id,event_type,message) VALUES (?,'step_block_classified',?)")
         .bind(id,JSON.stringify({stepId:next.id,attempt,reason:TASK_RECOVERY_REASONS.includes(outcome.recoveryReason)?outcome.recoveryReason:"none"}))] : [])
     ]);
+    if (saved.some(r=>r?.meta?.changes!==1)) throw new Error("Unconfirmed step save");
   } catch (error) {
     console.error("ENZO TASK SAVE:", error?.name, error?.message);
     return { reply: "Stegets resultat kunde inte bekräftas sparat. Inget ytterligare steg startades. Kontrollera Visa uppdrag innan du försöker igen." };
@@ -1709,7 +1718,7 @@ async function executeTaskStep(id, stepNumber, env) {
     (outcome.status === "failed" && attempt < TASK_RUN_MAX_ATTEMPTS ? "\nDu kan uttryckligen försöka samma steg en gång till." :
       (outcome.status === "blocked" && TASK_RECOVERY_REASONS.includes(outcome.recoveryReason)) ||
       (outcome.status === "failed" && recoverableTechnicalError(outcome.error)) ? "\nSkriv Föreslå återhämtning: " + id + " när du vill förbereda ett nytt försök." : "") };
-  return { reply: header + "\n\n" + outcome.result + "\n\n" +
+  return { ...(batch?{batchOutcome:{status:"drafted",research:outcome.research===true}}:{}), reply: header + "\n\n" + outcome.result + "\n\n" +
     (status === "awaiting_review" ? "Alla stegutkast är sparade. Uppdraget är inte slutgranskat. Skriv Granska uppdrag: " + id + " för att starta slutgranskningen."
       : "Nästa steg startar inte automatiskt. Skriv Utför steg " + (stepNumber + 1) + ": " + id + " när du vill fortsätta.") };
 }
@@ -1902,6 +1911,7 @@ async function saveTaskReview(env, id, claim, status, result, error, event, mess
 }
 
 async function startTaskReview(id, env) {
+  if (await activeTaskBatch(id,env)) return {reply:"En samlad körning pågår. Vänta tills den avslutats innan granskningen startas."};
   const snapshot = await taskReviewSnapshot(id, env);
   if (!snapshot) return { reply: "Uppdraget finns inte." };
   const { task, steps, ready, fingerprint } = snapshot;
@@ -2138,6 +2148,7 @@ function describeRecovery(taskId, proposal) {
 }
 
 async function proposeTaskRecovery(id, env) {
+  if (await activeTaskBatch(id,env)) return {reply:"En samlad körning pågår. Vänta tills den avslutats innan återhämtning föreslås."};
   const snap = await taskRecoverySnapshot(id, env);
   if (!snap) return { reply: "Uppdraget finns inte." };
   const { task, rows, valid, fingerprint, count } = snap;
@@ -2336,6 +2347,115 @@ async function taskRecoveryCommand(body,env,user) {
   return {reply:"Inget tidigare resultat eller fel finns arkiverat för det steget."};
 }
 
+
+// ===== Fas 5.7: uttryckligt godkänd, begränsad sekventiell körning =====
+// Ingen bakgrundskörning. Samma befintliga verktyg och kvoter som manuella steg.
+const TASK_BATCH_MAX_STEPS = 3;
+const TASK_BATCH_MIN_REMAINING_MS = 40000;
+const TASK_BATCH_LEASE_SECONDS = 180;
+
+// Senaste batchhändelsen fungerar som ett tidsbegränsat lås i befintlig
+// händelsetabell. Både enskilda steg och batcher kontrollerar låset atomärt.
+const TASK_BATCH_LATEST = `b.id=(SELECT MAX(id) FROM task_events_v1
+  WHERE task_id=b.task_id AND event_type IN ('batch_started','batch_finished'))`;
+const TASK_BATCH_ACTIVE = `SELECT 1 FROM task_events_v1 AS b
+  WHERE b.task_id=? AND b.event_type='batch_started' AND ${TASK_BATCH_LATEST}
+  AND b.created_at > datetime(?, 'unixepoch')`;
+function batchCutoff() { return Math.floor(Date.now()/1000)-TASK_BATCH_LEASE_SECONDS; }
+async function activeTaskBatch(id,env) {
+  return Boolean(await env.DB.prepare(TASK_BATCH_ACTIVE).bind(id,batchCutoff()).first());
+}
+
+async function runTaskBatch(id, from, env) {
+  const started=Date.now();
+  const task=await env.DB.prepare("SELECT id,status FROM tasks_v1 WHERE id=?").bind(id).first();
+  if (!task) return {reply:"Uppdraget finns inte."};
+  if (await activeTaskBatch(id,env)) return {reply:"En samlad körning pågår redan för uppdraget. Ingen ny körning startades."};
+  const rows=(await env.DB.prepare("SELECT id,step_number,status,attempts FROM task_steps_v1 WHERE task_id=? ORDER BY step_number LIMIT 6").bind(id).all()).results || [];
+  if (!rows.length || rows.length>TASK_PLAN_MAX_STEPS || rows.some((r,i)=>r.step_number!==i+1)) {
+    return {reply:"Stegen är ogiltiga. Ingen samlad körning startades."};
+  }
+  const next=rows.find(r=>r.status!=="drafted");
+  if (!next) return {reply:"Alla stegutkast är redan sparade. Status: "+taskStatusLabel(task.status)+". Ingen ny körning startades."};
+  if (next.step_number!==from) return {reply:"Nästa steg är "+next.step_number+". Inget steg startades. Ange det exakta steget för ett nytt godkännande."};
+  if (!["planned","in_progress"].includes(task.status) || next.status!=="pending" || next.attempts!==0 ||
+      rows.slice(from-1).some(r=>r.status!=="pending" || r.attempts!==0)) {
+    return {reply:"Uppdraget kan inte köras samlat i sitt nuvarande tillstånd. Stoppade, misslyckade eller pågående steg måste hanteras separat. Ingen ny körning startades."};
+  }
+  const run=JSON.stringify({runId:crypto.randomUUID(),fromStep:from,maxSteps:TASK_BATCH_MAX_STEPS});
+  const claim=await env.DB.prepare(`INSERT INTO task_events_v1(task_id,event_type,message)
+    SELECT ?,'batch_started',?
+    WHERE EXISTS (SELECT 1 FROM tasks_v1 WHERE id=? AND status IN ('planned','in_progress'))
+    AND EXISTS (SELECT 1 FROM task_steps_v1 WHERE task_id=? AND step_number=? AND status='pending' AND attempts=0)
+    AND NOT EXISTS (SELECT 1 FROM task_steps_v1 WHERE task_id=? AND step_number<? AND status<>'drafted')
+    AND NOT EXISTS (SELECT 1 FROM task_steps_v1 WHERE task_id=? AND step_number>=? AND (status<>'pending' OR attempts<>0))
+    AND NOT EXISTS (${TASK_BATCH_ACTIVE})`)
+    .bind(id,run,id,id,from,id,from,id,from,id,batchCutoff()).run();
+  if (claim.meta.changes!==1) return {reply:"Uppdragets status ändrades eller en körning pågår redan. Ingen ny körning startades."};
+
+  const saved=[];
+  let stop="",detail="",finishConfirmed=false;
+  try {
+    for(let n=from;n<=rows.length && saved.length<TASK_BATCH_MAX_STEPS;n++) {
+      if (timeLeft(started)<TASK_BATCH_MIN_REMAINING_MS) {stop="Tidsgräns: inga fler steg startades.";break;}
+      const step=await executeTaskStep(id,n,env,{run,started});
+      // Endast kodgenererad status används. Modelltext kan aldrig
+      // instruera loopen att fortsätta, göra om ett steg eller godkänna ett resultat.
+      if (step.batchOutcome?.status!=="drafted") {
+        stop="Körningen stoppades vid steg "+n+".";
+        detail=step.reply;
+        break;
+      }
+      saved.push(n);
+      if (n===rows.length) break;
+      if (step.batchOutcome.research) {stop="Paus efter researchsteget för att begränsa resursanvändningen.";break;}
+    }
+    if (!stop && from+saved.length<=rows.length) stop="Gränsen på "+TASK_BATCH_MAX_STEPS+" steg per körning nåddes.";
+  } catch(error) {
+    console.error("ENZO TASK BATCH:",error?.name);
+    stop="Ett internt fel avbröt körningen. Kontrollera uppdragets sparade status innan ett nytt försök.";
+  } finally {
+    try {
+      // Ett gammalt anrop kan inte låsa upp en nyare körning. Historiken
+      // skrivs bara om den egna startclaimen fortfarande är den senaste.
+      const result=await env.DB.prepare(`INSERT INTO task_events_v1(task_id,event_type,message)
+        SELECT ?,'batch_finished',? WHERE EXISTS (
+          SELECT 1 FROM task_events_v1 AS b WHERE b.task_id=? AND b.event_type='batch_started'
+          AND b.message=? AND ${TASK_BATCH_LATEST})`)
+        .bind(id,JSON.stringify({runId:JSON.parse(run).runId,saved,stop:stop||"Stegutkast sparade."}),id,run).run();
+      finishConfirmed=result.meta.changes===1;
+    } catch(error) {console.error("ENZO TASK BATCH FINISH:",error?.name);}
+  }
+  const actual=await env.DB.prepare("SELECT status FROM tasks_v1 WHERE id=?").bind(id).first();
+  const remaining=(await env.DB.prepare("SELECT step_number,status,attempts FROM task_steps_v1 WHERE task_id=? AND status<>'drafted' ORDER BY step_number LIMIT 1").bind(id).first());
+  const lines=["Uppdrag: "+id,"Status: "+taskStatusLabel(actual?.status||"okänd"),
+    "Samlad körning: "+saved.length+" nya stegutkast bekräftat sparade.",
+    ...(saved.length?["Sparade steg: "+saved.join(", ")+"."]:[]),
+    ...(stop?[stop]:[]),...(detail?["",detail]:[])];
+  if (!finishConfirmed) {
+    lines.push("Körningens avslut kunde inte bekräftas. Kontrollera Visa uppdrag innan du försöker igen. En eventuell körningsspärr upphör efter högst tre minuter men pågående steg får inte startas om.");
+  } else if (actual?.status==="awaiting_review" && !remaining) {
+    lines.push("Alla stegutkast är sparade. Ingen slutgranskning eller slutligt godkännande har startats.",
+      "Skriv Granska uppdrag: "+id+" när du vill granska.");
+  } else if (remaining?.status==="pending" && remaining.attempts===0 && ["planned","in_progress"].includes(actual?.status)) {
+    lines.push("Nästa steg: "+remaining.step_number+". Ingen automatisk fortsättning sker efter detta svar.",
+      "Skriv Utför uppdrag från steg "+remaining.step_number+": "+id+" för att godkänna en ny samlad körning.");
+  } else {
+    lines.push("Ingen automatisk fortsättning eller omkörning sker. Kontrollera Visa uppdrag: "+id+".");
+  }
+  return {reply:lines.join("\n")};
+}
+
+async function taskBatchCommand(body,env,user) {
+  if(typeof body.message!=="string" || !/^utför uppdrag(?=\s|:|$)/i.test(body.message.trim())) return null;
+  if(user.username!==OWNER_USERNAME) return {error:"Åtkomst nekad."};
+  const match=body.message.trim().match(/^utför uppdrag från steg\s+(\d+)\s*:\s*(\S+)$/i);
+  if(!match || !TASK_ID_PATTERN.test(match[2]) || Number(match[1])<1 || Number(match[1])>TASK_PLAN_MAX_STEPS) {
+    return {reply:"Använd Utför uppdrag från steg 1: följt av uppdrags-ID (eller det exakta nästa stegets nummer). Kommandot godkänner högst tre nya steg."};
+  }
+  if(typeof body.documentText==="string" && body.documentText.trim()) return {reply:"Bilagor stöds inte för samlad uppdragskörning ännu. Inget utfördes."};
+  return runTaskBatch(match[2].toLowerCase(),Number(match[1]),env);
+}
 
 async function handleChat(body, env, user) {
   if (typeof body.message !== "string" || !body.message.trim()) {
@@ -2793,6 +2913,11 @@ export default {
           ? await getPersonality(env, user)
           : await setPersonality(body, env, user);
         return json(result, result.error ? 400 : 200, request);
+      }
+
+      const batchResponse = await taskBatchCommand(body,env,user);
+      if (batchResponse !== null) {
+        return json(batchResponse,batchResponse.error ? 403 : 200,request);
       }
 
       const recoveryResponse = await taskRecoveryCommand(body, env, user);
