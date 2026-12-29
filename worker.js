@@ -1300,7 +1300,8 @@ async function handleChat(body, env, user) {
 
   const history = cleanHistory(body.history);
   const earlier = history
-    .filter(item => item.role === "user")
+    // Minneskommandon (kan vara känsliga) får aldrig nå planeraren eller sökningar
+    .filter(item => item.role === "user" && !/kom ihåg:/i.test(item.content))
     .slice(-3)
     .map(item => item.content.slice(0, 300));
 
@@ -1644,10 +1645,16 @@ export default {
       }
 
       await ensureRateTable(env);
+      await env.DB.prepare("CREATE INDEX IF NOT EXISTS rate_limits_bucket ON rate_limits(bucket, created_at)").run();
+      await cleanRateTable(env);
 
-      if (
-        !(await allow(env, "chat:minute", CHAT_MAX_PER_MINUTE, 60)) ||
-        !(await allow(env, "chat:day", CHAT_MAX_PER_DAY, 24 * 60 * 60))
+      // Kontrollpanelen har en egen gräns och drar inte av chattkvoten
+      const panel = /^(memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
+
+      if (panel
+        ? !(await allow(env, "panel:minute", 60, 60))
+        : !(await allow(env, "chat:minute", CHAT_MAX_PER_MINUTE, 60)) ||
+          !(await allow(env, "chat:day", CHAT_MAX_PER_DAY, 24 * 60 * 60))
       ) {
         return json({ error: "Gränsen för antal meddelanden är nådd. Försök senare." }, 429, request);
       }
