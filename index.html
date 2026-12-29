@@ -817,6 +817,13 @@
       updatePersonalityControls();
       workspace.hidden = true;
       personalityPanel.hidden = true;
+      // Minnen får inte ligga kvar synliga när sessionen har gått ut
+      memoryPanel.hidden = true;
+      memories = [];
+      clearMemoryForm();
+      $("memorySearch").value = "";
+      $("memoryList").replaceChildren();
+      document.querySelector("main").classList.remove("app-active");
       document.querySelector("main").classList.remove("app-active");
       authPanel.style.display = "block";
       chatPanel.style.display = "none";
