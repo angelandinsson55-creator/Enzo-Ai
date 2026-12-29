@@ -36,6 +36,11 @@ const MAX_RECORDS_PER_SEARCH = 3;
 const MAX_PAGE_CHARS = 4200;
 const MAX_FIRECRAWL_RESPONSE_BYTES = 512 * 1024;
 const FIRECRAWL_BASE = "https://api.firecrawl.dev/v2";
+// Fas 3.2: beständig, begränsad källcache. Inga AI-svar sparas här.
+const SEARCH_CACHE_TTL = 6 * 60 * 60;
+const PAGE_CACHE_TTL = 24 * 60 * 60;
+const RESEARCH_CACHE_MAX = 500;
+const RESEARCH_CACHE_MAX_CHARS = 14000;
 // Explicit lista, inte en garanti för att varje enskild sida är en primärkälla.
 const OFFICIAL_SITES = Object.freeze([
   "scb.se", "ssb.no", "statistikdatabasen.scb.se", "dst.dk",
@@ -560,6 +565,75 @@ function timeLeft(started, reserve = 0) {
   return Math.max(0, TASK_TIME_BUDGET_MS - (Date.now() - started) - reserve);
 }
 
+// Söknyckeln är exakt (bortsett från blanktecken). Sidutdrag är även
+// beroende av sökfrågan, så vi återanvänder inte ett irrelevant utdrag.
+async function researchKey(kind, query, url = "") {
+  return sha256(JSON.stringify([kind, query.replace(/\s+/g, " ").trim(), url]));
+}
+
+async function ensureResearchCache(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS research_cache_v1 (
+    cache_key TEXT PRIMARY KEY, kind TEXT NOT NULL, fetched_at INTEGER NOT NULL,
+    payload TEXT NOT NULL
+  )`).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS research_cache_time_v1 ON research_cache_v1(fetched_at)").run();
+}
+
+async function cacheRead(env, cache, kind, query, url = "") {
+  if (!cache.enabled || cache.refresh) return null;
+  try {
+    const key = await researchKey(kind, query, url);
+    const now = Math.floor(Date.now() / 1000);
+    const ttl = kind === "search" ? SEARCH_CACHE_TTL : PAGE_CACHE_TTL;
+    const row = await env.DB.prepare(`SELECT fetched_at, payload FROM research_cache_v1
+      WHERE cache_key = ? AND kind = ? AND fetched_at > ? AND fetched_at <= ?`)
+      .bind(key, kind, now - ttl, now).first();
+    if (!row || typeof row.payload !== "string" || row.payload.length > RESEARCH_CACHE_MAX_CHARS) return null;
+    return { at: new Date(row.fetched_at * 1000).toISOString(), data: JSON.parse(row.payload) };
+  } catch { cache.error = true; return null; }
+}
+
+async function cacheWrite(env, cache, kind, query, url, data, at) {
+  if (!cache.enabled) return;
+  try {
+    const payload = JSON.stringify(data);
+    if (payload.length > RESEARCH_CACHE_MAX_CHARS) return;
+    const key = await researchKey(kind, query, url);
+    const stamp = Math.floor(Date.parse(at) / 1000);
+    if (!Number.isSafeInteger(stamp)) return;
+    await env.DB.prepare(`INSERT INTO research_cache_v1(cache_key, kind, fetched_at, payload)
+      VALUES (?, ?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET
+      fetched_at=excluded.fetched_at, payload=excluded.payload
+      WHERE excluded.fetched_at >= research_cache_v1.fetched_at`)
+      .bind(key, kind, stamp, payload).run();
+    // Begränsa lagring, utan att röra vanliga minnen eller kreditregistret.
+    await env.DB.prepare(`DELETE FROM research_cache_v1 WHERE cache_key IN (
+      SELECT cache_key FROM research_cache_v1 ORDER BY fetched_at DESC, cache_key LIMIT -1 OFFSET ?
+    )`).bind(RESEARCH_CACHE_MAX).run();
+  } catch { cache.error = true; }
+}
+
+async function prepareResearchCache(env, refresh) {
+  const cache = { enabled: false, refresh, error: false };
+  try { await ensureResearchCache(env); cache.enabled = true; }
+  catch { cache.error = true; }
+  return cache;
+}
+
+async function researchMemoryStatus(env) {
+  await ensureResearchCache(env);
+  const now = Math.floor(Date.now() / 1000);
+  const rows = await env.DB.prepare(`SELECT kind, COUNT(*) AS total,
+    SUM(CASE WHEN fetched_at <= ? AND fetched_at > CASE WHEN kind = 'search' THEN ? ELSE ? END THEN 1 ELSE 0 END) AS fresh
+    FROM research_cache_v1 GROUP BY kind`).bind(now, now - SEARCH_CACHE_TTL, now - PAGE_CACHE_TTL).all();
+  const search = rows.results.find(r => r.kind === "search") || { total: 0, fresh: 0 };
+  const page = rows.results.find(r => r.kind === "page") || { total: 0, fresh: 0 };
+  return `Researchminne (sparat i D1):\nSökunderlag: ${search.total} sparade, ${search.fresh} återanvändbara.\n` +
+    `Sidutdrag: ${page.total} sparade, ${page.fresh} återanvändbara.\n` +
+    `Sökunderlag återanvänds i högst 6 timmar, sidutdrag i högst 24 timmar. Max ${RESEARCH_CACHE_MAX} poster.\n` +
+    `Skriv Uppdatera research: följt av din fråga för att begära nya sökningar. Kreditgränserna gäller fortfarande.`;
+}
+
 async function webSearch(query, env, started) {
   const result = await firecrawlRequest("/search", env,
     { query, limit: 5, lane: "instant" },
@@ -596,31 +670,47 @@ function targetedQuery(query, site) {
 // Varje sökförsök (även komplettering) räknas mot den gamla 30-gränsen.
 // Kompletteringen grundas på planens källa och om den saknas, inte på
 // instruktioner eller länkar som hittas i webbsidornas text.
-async function runSearch(search, env, started, budget) {
+async function runSearch(search, env, started, budget, cache) {
   const site = preferredSite(search.query, search.site);
   const primary = targetedQuery(search.query, site);
   const fallback = search.fallback || (primary !== search.query ? search.query : "");
-  const queries = [];
+  const queries = [], reused = [];
   let records = [], limit = false, failed = false, credits = false;
   for (const query of [...new Set([primary, fallback])]) {
-    if (!query || timeLeft(started, 28000) < 1000 || credits) continue;
-    if (!(await allow(env, "search:day", SEARCH_MAX_PER_DAY, 24 * 60 * 60))) {
-      limit = true;
-      break;
+    if (!query) continue;
+    const saved = await cacheRead(env, cache, "search", query);
+    const cachedRecords = Array.isArray(saved?.data) ? saved.data.slice(0, 5)
+      .map(item => sourceRecord(item, query)).filter(Boolean) : [];
+    if (cachedRecords.length) {
+      reused.push(query);
+      records.push(...cachedRecords.map(record => ({ ...record, searchCached: true, searchAt: saved.at })));
+    } else {
+      if (credits || timeLeft(started, 28000) < 1000) continue;
+      if (!(await allow(env, "search:day", SEARCH_MAX_PER_DAY, 24 * 60 * 60))) {
+        limit = true;
+        continue;
+      }
+      if (!(await reserveResearchCredits(env, budget, "search"))) continue;
+      queries.push(query);
+      const result = await webSearch(query, env, started);
+      const at = new Date().toISOString();
+      records.push(...result.records.map(record => ({ ...record, searchCached: false, searchAt: at })));
+      // Spara inte tomma eller misslyckade svar.
+      if (result.records.length && !result.error) {
+        await cacheWrite(env, cache, "search", query, "", result.records.map(record => ({
+          url: record.url, title: record.title, snippet: record.snippet, date: record.date
+        })), at);
+      }
+      failed ||= Boolean(result.error);
+      credits ||= result.error === "credits";
     }
-    if (!(await reserveResearchCredits(env, budget, "search"))) break;
-    queries.push(query);
-    const result = await webSearch(query, env, started);
-    records.push(...result.records);
-    failed ||= Boolean(result.error);
-    credits ||= result.error === "credits";
     if (records.length && (!site || records.some(item => item.site === site))) break;
   }
   // Vid vanlig research behåll träffordningen; prioritering sker vid
   // önskad officiell källa, annars används officiell domän bara som signal.
   records = (site ? rankRecords(records, site) : uniqueRecords(records))
     .slice(0, MAX_RECORDS_PER_SEARCH);
-  return { queries, records, limit, failed, credits, site,
+  return { queries, reused, records, limit, failed, credits, site,
     missingPreferred: Boolean(site && !records.some(item => item.site === site)) };
 }
 
@@ -696,16 +786,27 @@ async function creditTotals(env) {
   return { day: Number(row?.day || 0), period: Number(row?.period || 0) };
 }
 
-async function prepareResearchBudget(env, started) {
-  await ensureCreditLedger(env);
-  const balance = await creditBalance(env, started);
-  return { limits: budgetLimits(env), balance, reserved: 0, reason: "" };
+function prepareResearchBudget(env, started) {
+  // Saldot behövs först om ett nytt debiterbart anrop ska göras.
+  return { limits: budgetLimits(env), balance: null, reserved: 0, reason: "", started, init: null };
 }
 
 async function reserveResearchCredits(env, budget, kind) {
   const cost = kind === "search" ? SEARCH_CREDIT_ESTIMATE : SCRAPE_CREDIT_ESTIMATE;
-  if (!budget || budget.balance === null) {
-    if (budget) budget.reason = "balanceUnknown";
+  if (!budget) return false;
+  if (budget.limits.day === 0 || budget.limits.period === 0) {
+    budget.reason = "localLimit";
+    return false;
+  }
+  if (!budget.init) budget.init = (async () => {
+    try {
+      await ensureCreditLedger(env);
+      budget.balance = await creditBalance(env, budget.started);
+    } catch { budget.reason = "ledgerError"; }
+  })();
+  await budget.init;
+  if (budget.balance === null) {
+    if (!budget.reason) budget.reason = "balanceUnknown";
     return false;
   }
   // Extra marginal för andra samtidiga Enzo-uppdrag. Extern förbrukning,
@@ -758,9 +859,22 @@ async function budgetStatus(env, started) {
     `Tidigare förbrukning före budgetuppdateringen ingår inte i Enzos lokala räknare.`;
 }
 
-async function scrapeRecord(record, env, started, budget) {
+async function scrapeRecord(record, env, started, budget, cache) {
   const target = scrapeTarget(record.url);
   if (!target) return "blocked";
+  const saved = await cacheRead(env, cache, "page", record.query, target.href);
+  const dataSaved = saved?.data;
+  const finalSaved = scrapeTarget(dataSaved?.url);
+  if (finalSaved && officialSite(finalSaved.hostname) === record.site &&
+      typeof dataSaved.page === "string" && dataSaved.page.trim() && dataSaved.page.length <= MAX_PAGE_CHARS) {
+    record.page = dataSaved.page;
+    record.pageDate = cleanText(dataSaved.pageDate, 80);
+    record.readAt = saved.at;
+    record.truncated = dataSaved.truncated === true;
+    record.url = finalSaved.href;
+    record.pageCached = true;
+    return "cached";
+  }
   const timeout = Math.min(14000, timeLeft(started, 28000));
   if (timeout < 2000) return "time";
   if (!(await allow(env, "scrape:day", SCRAPE_MAX_PER_DAY, 24 * 60 * 60))) return "limit";
@@ -771,7 +885,7 @@ async function scrapeRecord(record, env, started, budget) {
     onlyMainContent: true,
     parsers: [],
     proxy: "basic",
-    maxAge: 600000,
+    maxAge: cache.refresh ? 0 : 600000,
     timeout: Math.max(1000, timeout - 1000)
   }, timeout);
   const data = result.data?.data;
@@ -793,10 +907,13 @@ async function scrapeRecord(record, env, started, budget) {
   record.truncated = data.markdown.trim().length > MAX_PAGE_CHARS;
   // Använd den rapporterade slutadressen om den är säker och på samma domän.
   if (meta.url) record.url = scrapeTarget(meta.url).href;
+  await cacheWrite(env, cache, "page", record.query, target.href, {
+    url: record.url, page: record.page, pageDate: record.pageDate, truncated: record.truncated
+  }, record.readAt);
   return "ok";
 }
 
-async function enrichRecords(records, env, started, budget) {
+async function enrichRecords(records, env, started, budget, cache) {
   // Läs högst en träff per officiell domän, först i den balanserade ordningen.
   const seen = new Set();
   const candidates = records.filter(record => {
@@ -805,13 +922,13 @@ async function enrichRecords(records, env, started, budget) {
     return true;
   }).slice(0, MAX_SCRAPES_PER_TASK);
   if (!candidates.length) return { count: 0, reason: "noEligible" };
-  if (timeLeft(started, 30000) < 2000) return { count: 0, reason: "time" };
-  // Kontrollera budgeten före varje läsning, även vid parallella uppdrag.
-  const results = await Promise.all(candidates.map(record => scrapeRecord(record, env, started, budget)));
+  // Cache kontrolleras först. Budgeten gäller bara nya hämtningar.
+  const results = await Promise.all(candidates.map(record => scrapeRecord(record, env, started, budget, cache)));
   return {
     count: results.filter(result => result === "ok").length,
+    reused: results.filter(result => result === "cached").length,
     reason: results.includes("limit") ? "limit" : results.includes("credits") ? "credits" :
-      results.some(result => result !== "ok") ? "partial" : ""
+      results.some(result => result !== "ok" && result !== "cached") ? "partial" : ""
   };
 }
 
@@ -821,9 +938,9 @@ function evidenceText(records) {
     const safe = value => String(value || "").replace(/\[K\d+\]/gi, "[hänvisning i källtext]");
     return `[${record.id}] ${safe(record.title)} | ${record.host}\n` +
       `Typ: ${record.site ? "känd offentlig/primär domän (inte bevis för innehållet)" : "övrig webbkälla"}\n` +
-      `Sökfråga: ${safe(record.query)}\nDatum i sökträff: ${safe(record.date) || "saknas"}\n` +
+      `Sökfråga: ${safe(record.query)}\nSökunderlag ${record.searchCached ? "sparat" : "nytt"}, hämtat ${record.searchAt || "okänt"}\nDatum i sökträff: ${safe(record.date) || "saknas"}\n` +
       `Sökutdrag: ${safe(record.snippet) || "saknas"}\n` +
-      (record.page ? `Sidtext ${record.truncated ? "(begränsat utdrag)" : "(hämtad huvudtext)"}; hämtad ${record.readAt}; datum i sidmetadata (ej statistikdatum): ${safe(record.pageDate) || "saknas"}\n${safe(record.page)}` : "Hela sidan har inte lästs.");
+      (record.page ? `Sidtext ${record.truncated ? "(begränsat utdrag)" : "(hämtad huvudtext)"}; ${record.pageCached ? "återanvänd" : "ny hämtning"}, hämtad ${record.readAt}; datum i sidmetadata (ej statistikdatum): ${safe(record.pageDate) || "saknas"}\n${safe(record.page)}` : "Hela sidan har inte lästs.");
   }).join("\n\n");
 }
 
@@ -855,7 +972,10 @@ function renderResearchAnswer(answer, records, notices, attempted = false) {
   return answer + "\n\nKällunderlag (kontrollera att det stöder respektive påstående):\n" +
     sources.map(record => {
       const type = record.page ? (record.truncated ? "sidutdrag" : "hämtad sidtext") : "endast sökutdrag";
-      return `[${record.id}] ${record.title} — ${type}${cited.has(record.id) ? "" : ", ej hänvisad"}\n${record.url}`;
+      const origin = record.page ? (record.pageCached ? "sparad sidtext" : "ny sidtext") :
+        (record.searchCached ? "sparad sökträff" : "ny sökträff");
+      const date = record.page ? record.readAt : record.searchAt;
+      return `[${record.id}] ${record.title} — ${type}, ${origin}${date ? ` (${date})` : ""}${cited.has(record.id) ? "" : ", ej hänvisad"}\n${record.url}`;
     }).join("\n\n");
 }
 
@@ -882,7 +1002,7 @@ function cleanHistory(history) {
       // Tidigare käll-ID:n gäller inte för den aktuella förfrågan.
       content: (item.role === "assistant"
         ? item.content
-          .replace(/^(?:(?:📋|🔎|⚠️|📄|💳)[^\n]*\n)+\n/u, "")
+          .replace(/^(?:(?:📋|🔎|⚠️|📄|💳|🗂️)[^\n]*\n)+\n/u, "")
           .split(/\n\nKällunderlag \(kontrollera|\n\nKällor \(sökträffar\):/)[0]
           .replace(/\[K\d+\]/gi, "[tidigare källhänvisning]")
         : item.content).slice(0, MAX_HISTORY_CHARS)
@@ -1044,6 +1164,17 @@ async function handleChat(body, env, user) {
     return { reply: await budgetStatus(env, started) };
   }
 
+  if (/^(visa researchminne|researchminne)[.!?]?$/i.test(message)) {
+    return { reply: await researchMemoryStatus(env) };
+  }
+  // Uttrycklig begäran om nya källor. Ingen automatisk kringgång av budgeten.
+  const refreshCommand = /^uppdatera research:\s*/i;
+  const forceRefresh = refreshCommand.test(message);
+  if (forceRefresh) {
+    message = message.replace(refreshCommand, "").trim();
+    if (!message) return { reply: "Skriv din fråga efter Uppdatera research:" };
+  }
+
   const history = cleanHistory(body.history);
   const earlier = history
     .filter(item => item.role === "user")
@@ -1067,8 +1198,8 @@ async function handleChat(body, env, user) {
     plan = await makePlan(message, earlier, Boolean(documentText), env);
   }
 
-  if (explicitQuery && plan.searches.length === 0) {
-    plan.searches = [{ query: explicitQuery, fallback: "", site: "" }]; 
+  if ((explicitQuery || forceRefresh) && plan.searches.length === 0) {
+    plan.searches = [{ query: explicitQuery || message.slice(0, MAX_QUERY_CHARS), fallback: "", site: "" }]; 
     if (plan.level === "simple") plan.level = "research";
   }
 
@@ -1093,22 +1224,28 @@ async function handleChat(body, env, user) {
   }
 
   // 2. Research: strukturerade träffar, begränsad komplettering och sidläsning.
-  const budget = plan.searches.length ? await prepareResearchBudget(env, started) : null;
-  const outcomes = await Promise.all(plan.searches.map(search => runSearch(search, env, started, budget)));
+  const budget = plan.searches.length ? prepareResearchBudget(env, started) : null;
+  const cache = plan.searches.length ? await prepareResearchCache(env, forceRefresh) : null;
+  const outcomes = await Promise.all(plan.searches.map(search => runSearch(search, env, started, budget, cache)));
   const records = balancedRecords(outcomes);
   const attemptedQueries = outcomes.flatMap(outcome => outcome.queries);
   const foundSearches = outcomes.filter(outcome => outcome.records.length);
-  const enriched = records.length ? await enrichRecords(records, env, started, budget) : { count: 0 };
+  const reusedQueries = outcomes.flatMap(outcome => outcome.reused);
+  const enriched = records.length ? await enrichRecords(records, env, started, budget, cache) : { count: 0, reused: 0 };
   const webResults = evidenceText(records);
 
   let extraContext = `\n\nAktuell tid i Sverige: ${await getCurrentTime()}`;
 
   if (attemptedQueries.length) {
-    notices.push(`🔎 Jag sökte på: ${[...new Set(attemptedQueries)].join(" · ")}`);
+    notices.push(`🔎 Nya sökanrop: ${[...new Set(attemptedQueries)].join(" · ")}`);
   }
   if (records.length) {
-    notices.push(`📄 ${enriched.count} sidtexter hämtade, ${records.length} källor i underlaget.`);
+    notices.push(`📄 ${enriched.count} nya sidtexter hämtade, ${records.length} källor i underlaget.`);
   }
+  if (reusedQueries.length || enriched.reused) {
+    notices.push(`🗂️ Researchminne: ${reusedQueries.length} sparade sökunderlag och ${enriched.reused || 0} sparade sidutdrag återanvända.`);
+  }
+  if (cache?.error) notices.push("⚠️ Researchminnet kunde inte läsas eller uppdateras helt.");
   if (outcomes.some(o => o.limit)) {
     notices.push("⚠️ Dygnsgränsen för sökning är nådd.");
   }
@@ -1141,12 +1278,23 @@ async function handleChat(body, env, user) {
   if (plan.searches.length) {
     console.log("ENZO RESEARCH:", JSON.stringify({
       requested: plan.searches.length, searches: attemptedQueries.length,
-      sources: records.length, pages: enriched.count, reservedCredits: budget?.reserved || 0,
+      sources: records.length, pages: enriched.count, cachedSearches: reusedQueries.length,
+      cachedPages: enriched.reused || 0, reservedCredits: budget?.reserved || 0,
       missingPreferred: outcomes.some(o => o.missingPreferred)
     }));
   }
+  // När uppdraget kräver webben men inget underlag finns får modellen inte
+  // skapa ett forskningssvar ur gammal kunskap. Detta gäller även budgetstopp.
+  if (plan.searches.length && !records.length) {
+    const explanation = attemptedQueries.length
+      ? "Inga användbara källor kunde hämtas. Jag kan därför inte verifiera uppgifterna."
+      : "Ingen ny webbsökning genomfördes och inget användbart sparat underlag fanns. Jag kan därför inte verifiera uppgifterna.";
+    return { reply: (notices.length ? notices.join("\n") + "\n\n" : "") + explanation };
+  }
   if (records.length) {
     extraContext += `\n\nKällregler för detta uppdrag:
+- Faktiskt utförda nya sökanrop: ${attemptedQueries.length}. Återanvända sökunderlag: ${reusedQueries.length}. Nya sidtexter: ${enriched.count}. Återanvända sidtexter: ${enriched.reused || 0}. Påstå aldrig att en ny sökning eller sidläsning genomfördes om motsvarande antal är noll.
+- Sparat underlag är en tidigare ögonblicksbild, inte en ny verifiering. Ange dess hämtningstid och skilj från statistikdatum. Om användaren kräver aktuella uppgifter och källorna inte visar det, säg det.
 - Använd käll-ID:n som [K1] efter varje faktapåstående från webben. Ange separata ID:n, t.ex. [K1] [K2]. Använd ENDAST ID:n i det aktuella källunderlaget; skriv inte egna URL:er eller en egen källförteckning.
 - En känd offentlig domän innebär inte automatiskt att siffran är riktig. Prioritera den faktiska myndighetens egna tabeller och uppgifter. Använd inte tredjepartsuppskattningar som officiell statistik.
 - Skilj publiceringsdatum, hämtningstid, statistikens referensdatum och prognoser. Kontrollera jämförbarhet, definitioner och enheter. Samma år betyder inte nödvändigtvis samma datum.
@@ -1383,3 +1531,7 @@ export default {
     }
   }
 };
+
+
+
+Svaret är klart
