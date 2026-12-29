@@ -26,7 +26,3 @@ CREATE INDEX idx_tasks_v1_status ON tasks_v1(status);
 CREATE INDEX idx_task_events_v1_task ON task_events_v1(task_id);
 CREATE TABLE enzo_files_v1 ( id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, format TEXT NOT NULL CHECK(format IN ('txt','md')), content TEXT NOT NULL, chars INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id,name_key,format) );
 CREATE TABLE IF NOT EXISTS enzo_calendar_v1 (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('task','event')), day TEXT NOT NULL, time TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)), revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-
-
-
-Svaret är klart
