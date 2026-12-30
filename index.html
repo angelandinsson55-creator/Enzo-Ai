@@ -475,6 +475,20 @@
       .sidebar-heading, .sidebar hr, .nav-button:disabled, .sidebar .muted { display: none; }
       .nav-button { width: auto; margin: 0; }
     }
+    /* Fas 7.4 – säkerhetsöversikt */
+    #securityPanel { max-width:1100px; }
+    .security-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+    .security-head h1 { margin:0; }
+    .security-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:14px; align-items:start; }
+    .security-card { background:#151629; border:1px solid #3e3659; border-radius:14px; padding:16px; min-width:0; overflow-wrap:anywhere; }
+    .security-card h2 { color:#e0c9ff; font-size:17px; margin:0 0 12px; }
+    .security-status { display:inline-block; padding:5px 10px; border-radius:20px; color:#a0f4ca; background:#14352f; font-size:13px; font-weight:600; }
+    .security-count { display:block; font-size:25px; color:#72eaff; margin:8px 0; }
+    .security-line { border-top:1px solid #3e3659; padding:11px 0; }
+    .security-line p { margin:4px 0 0; }
+    #securityRevoke { margin-top:12px; }
+    #securityFeedback:empty { display:none; }
+    @media(max-width:850px){.security-grid{grid-template-columns:1fr;}}
     /* Fas 7.3 – sparad research */
     #researchPanel { max-width:1100px; }
     .research-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
@@ -698,7 +712,7 @@
         <button type="button" class="nav-button" id="navResearch" aria-controls="researchPanel"><span class="nav-symbol" aria-hidden="true">⌕</span> Research</button>
         <button type="button" class="nav-button" id="navCalendar" aria-controls="calendarPanel"><span class="nav-symbol" aria-hidden="true">▦</span> Kalender</button>
         <button type="button" class="nav-button" id="navFiles" aria-controls="filesPanel"><span class="nav-symbol" aria-hidden="true">◫</span> Filer</button>
-        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⬡</span> Säkerhet</button>
+        <button type="button" class="nav-button" id="navSecurity" aria-controls="securityPanel"><span class="nav-symbol" aria-hidden="true">⬡</span> Säkerhet</button>
         <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⚙</span> Inställningar</button>
         <p class="muted">Fler funktioner kommer senare.</p>
       </nav>
@@ -841,6 +855,32 @@
           <p class="muted" id="researchCount"></p>
         </div>
         <div class="research-card" id="researchDetail"><p class="muted">Välj ett sparat underlag för att se källorna.</p></div>
+      </div>
+    </section>
+    <section id="securityPanel" class="settings-panel" hidden aria-labelledby="securityTitle">
+      <div class="security-head"><h1 id="securityTitle">Säkerhet</h1><button type="button" class="secondary" id="securityReload">Uppdatera</button></div>
+      <p class="muted" id="securityFeedback" role="status" aria-live="polite"></p>
+      <div class="security-grid">
+        <div class="security-card">
+          <h2>Inloggningar</h2>
+          <span class="security-status" id="securitySessionStatus" hidden>Inloggad</span>
+          <strong class="security-count" id="securityActiveCount">–</strong>
+          <p class="muted" id="securityExpiry">Läser in din session…</p>
+          <div class="security-line">
+            <strong>Andra inloggningar</strong>
+            <p class="muted" id="securityOtherCount">–</p>
+            <button type="button" class="secondary" id="securityRevoke" disabled>Logga ut andra sessioner</button>
+            <p class="muted">Den här inloggningen behålls. Sparade chattar, projekt och filer påverkas inte.</p>
+          </div>
+          <p class="muted">Flikar som använder samma session räknas som en inloggning. Återkallade sessioner kan inte göra nya anrop, men redan startade anrop kan avslutas.</p>
+        </div>
+        <div class="security-card">
+          <h2>Konfigurerade skydd</h2>
+          <div class="security-line"><strong>Kontoskydd</strong><p class="muted" id="securityAuthInfo">–</p></div>
+          <div class="security-line"><strong>Sessionsgräns</strong><p class="muted" id="securitySessionInfo">–</p></div>
+          <div class="security-line"><strong>Arbetsgräns</strong><p class="muted" id="securityAgentInfo">–</p></div>
+          <details class="task-technical"><summary>Tekniska detaljer</summary><p id="securityTechnical" class="muted"></p><p class="muted">Detta är serverns konfiguration, inte en oberoende säkerhetsgranskning. Inga hemliga nycklar eller sessionstokens visas.</p></details>
+        </div>
       </div>
     </section>
     <section id="projectPanel" class="settings-panel" hidden aria-labelledby="projectTitle">
@@ -1119,7 +1159,7 @@
         headers,
         body: JSON.stringify(body),
         ...(streamOptions ? { signal: streamOptions.signal } :
-          typeof body.action==="string"&&/^(?:chat_|project_|task_panel_|research_panel_)/.test(body.action) ? {signal:AbortSignal.timeout(20000)} : {})
+          typeof body.action==="string"&&/^(?:chat_|project_|task_panel_|research_panel_|security_panel_)/.test(body.action) ? {signal:AbortSignal.timeout(20000)} : {})
       });
 
       if (response.ok && streamOptions &&
@@ -1226,6 +1266,8 @@
       projectPanel.hidden = view !== "projects";
       taskPanel.hidden = view !== "tasks";
       researchPanel.hidden = view !== "research";
+      securityPanel.hidden = view !== "security";
+      navSecurity.removeAttribute("aria-current");
       navResearch.removeAttribute("aria-current");
       navTasks.removeAttribute("aria-current");
       navProjects.removeAttribute("aria-current");
@@ -1234,7 +1276,7 @@
       navMemory.removeAttribute("aria-current");
       navChat.removeAttribute("aria-current");
       navPersonality.removeAttribute("aria-current");
-      ({ chat: navChat, personality: navPersonality, memory: navMemory, files: navFiles, calendar: navCalendar, projects: navProjects, tasks: navTasks, research: navResearch })[view].setAttribute("aria-current", "page");
+      ({ chat: navChat, personality: navPersonality, memory: navMemory, files: navFiles, calendar: navCalendar, projects: navProjects, tasks: navTasks, research: navResearch, security: navSecurity })[view].setAttribute("aria-current", "page");
       if (view === "personality") loadPersonality();
       if (view === "memory") memoryCall({ action: "memory_list" });
       if (view === "files") loadFilePanel();
@@ -1242,6 +1284,7 @@
       if (view === "projects") { updateProjectControls(); loadProjects(); }
       if (view === "tasks") loadTasks();
       if (view === "research") loadResearch();
+      if (view === "security") loadSecurity();
     }
 
     const $ = id => document.getElementById(id);
@@ -2511,6 +2554,59 @@
       $("researchCount").textContent="";$("researchCounts").textContent="";researchSetBudget(null);researchFeedback("");researchPanel.hidden=true;researchControls();
     }
 
+    // Säkerhetspanelen får aldrig råa sessionstokens från servern.
+    const securityPanel=$("securityPanel"),navSecurity=$("navSecurity");
+    let securityData=null,securityBusy=false,securityEpoch=0;
+    function securityFeedback(text){$("securityFeedback").textContent=text;}
+    function securityControls(){
+      const busy=securityBusy||!getToken();
+      $("securityReload").disabled=busy;
+      $("securityRevoke").disabled=busy||!securityData||securityData.session.otherSessions<=0;
+    }
+    function drawSecurity(data){
+      securityData=data;
+      const session=data?.session,protection=data?.protection;
+      $("securitySessionStatus").hidden=!session;
+      $("securityActiveCount").textContent=session?session.activeSessions+(session.activeSessions===1?" aktiv inloggning":" aktiva inloggningar"):"–";
+      $("securityExpiry").textContent=session?"Din session gäller till "+researchTime(session.expiresAt)+" (svensk tid).":"Sessionsstatus är inte inläst.";
+      $("securityOtherCount").textContent=session?(session.otherSessions?session.otherSessions+(session.otherSessions===1?" annan aktiv inloggning.":" andra aktiva inloggningar."):"Inga andra aktiva inloggningar."):"–";
+      $("securityAuthInfo").textContent=protection?"Privat data kräver inloggning. Inloggningsgräns: "+protection.authMaxPerIp+" försök per IP-adress per "+protection.authWindowSeconds/60+" minuter.":"–";
+      $("securitySessionInfo").textContent=protection?"Högst "+protection.maxSessions+" sessioner per konto. Varje ny session gäller i "+protection.sessionSeconds/86400+" dagar.":"–";
+      $("securityAgentInfo").textContent=protection?"Högst "+protection.agentMaxPerDay+" avancerade arbetsmoment under rullande 24 timmar.":"–";
+      $("securityTechnical").textContent=protection?"Lösenordshash: "+protection.passwordAlgorithm+" ("+protection.passwordIterations.toLocaleString("sv-SE")+" iterationer). Tillåten webbläsarorigin: "+protection.allowedBrowserOrigin+". Global inloggningsgräns: "+protection.authMaxGlobal+" försök per "+protection.authWindowSeconds/60+" minuter.":"";
+      securityControls();
+    }
+    async function runSecurity(action){
+      if(securityBusy||!getToken())return;
+      const revoke=action==="security_panel_revoke_others";
+      if(revoke){
+        if(!securityData||securityData.session.otherSessions<=0)return;
+        if(!confirm("Logga ut alla andra aktiva sessioner? Den här inloggningen behålls. Redan startade anrop kan avslutas."))return;
+      }
+      const epoch=securityEpoch,token=getToken(),active=()=>epoch===securityEpoch&&!!token&&token===getToken();
+      securityBusy=true;securityControls();
+      try{
+        securityFeedback(revoke?"Loggar ut andra sessioner…":"Läser in sessionsstatus…");
+        const r=await apiRequest({action,...(revoke?{confirm:true}:{})},true);
+        if(!active())return;
+        if(!r.success||!r.session||!r.protection||
+           !Number.isSafeInteger(r.session.otherSessions)||!Number.isSafeInteger(r.session.expiresAt)||
+           revoke&&(!Number.isSafeInteger(r.revoked)||r.revoked<0))throw new Error("Säkerhetsstatus kunde inte bekräftas.");
+        drawSecurity(r);
+        securityFeedback(revoke?(r.revoked===0?"Inga övriga aktiva sessioner behövde loggas ut.":r.revoked+(r.revoked===1?" annan session har loggats ut.":" andra sessioner har loggats ut.")):"Inläst "+researchTime(r.session.checkedAt)+".");
+      }catch(error){if(active()){
+        drawSecurity(null);securityFeedback(error.message+" Uppdatera för att läsa aktuell status.");
+        if(error.message.includes("logga in"))showLogin();
+      }}finally{if(active()){securityBusy=false;securityControls();}}
+    }
+    function loadSecurity(){return runSecurity("security_panel_status");}
+    $("securityReload").addEventListener("click",loadSecurity);
+    $("securityRevoke").addEventListener("click",()=>runSecurity("security_panel_revoke_others"));
+    navSecurity.addEventListener("click",()=>selectView("security"));
+    function resetSecurityOnLogout(){
+      securityEpoch++;securityBusy=false;drawSecurity(null);securityFeedback("");securityPanel.hidden=true;securityControls();
+    }
+
     function showChat(username) {
       authPanel.style.display = "none";
       workspace.hidden = false;
@@ -2544,6 +2640,7 @@
       chatHistory = [];
       resetTasksOnLogout();
       resetResearchOnLogout();
+      resetSecurityOnLogout();
       resetProjectsOnLogout();
       resetChatLibraryOnLogout();
       personalityEpoch++;
@@ -3165,3 +3262,6 @@
   </script>
 </body>
 </html>
+
+
+
