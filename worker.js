@@ -1548,7 +1548,7 @@ async function taskPlanCommand(body, env, user) {
     return createTaskPlan(message.replace(create, "").trim(), env,user,body.projectId);
   }
   if (list.test(message)) {
-    const rows = await env.DB.prepare("SELECT id, goal, status FROM tasks_v1 ORDER BY created_at DESC, id DESC LIMIT 10").all();
+    const rows = await env.DB.prepare("SELECT id, goal, status FROM tasks_v1 WHERE status<>'archived' ORDER BY created_at DESC, id DESC LIMIT 10").all();
     const tasks = rows.results || [];
     return { reply: tasks.length ? "Senaste uppdrag:\n\n" + tasks.map(row =>
       `${row.goal.slice(0, 160)}\nID: ${row.id}\nStatus: ${taskStatusLabel(row.status)}`
@@ -1578,6 +1578,8 @@ async function taskPlanCommand(body, env, user) {
     nextAction = "Visa återhämtning: " + id;
   } else if (task.status === "completed") {
     nextAction = "Visa slutrapport: " + id;
+  } else if (task.status === "archived") {
+    nextAction = "Återställ uppdraget i Uppdragspanelen om du vill fortsätta arbeta med det.";
   } else if (next) {
     nextAction = "Visa steg " + next.step_number + ": " + id;
   }
@@ -2323,7 +2325,7 @@ async function proposeTaskRecovery(id, env) {
   if (!snap) return { reply: "Uppdraget finns inte." };
   const { task, rows, valid, fingerprint, count } = snap;
   if (task.status === "awaiting_recovery") return { reply: describeRecovery(id,recoveryRecord(task.result)) };
-  if (!valid || rows.some(r => r.status === "running") || ["running","reviewing","completed"].includes(task.status)) {
+  if (!valid || rows.some(r => r.status === "running") || ["running","reviewing","completed","archived"].includes(task.status)) {
     return { reply: "Uppdraget kan inte återställas säkert i sitt nuvarande tillstånd. Pågående eller slutförda uppdrag ändras inte." };
   }
   if (count >= TASK_RECOVERY_MAX) return { reply: "Gränsen på två godkända återhämtningar för detta uppdrag är nådd. Ingen ny återhämtning skapades." };
@@ -2692,32 +2694,89 @@ function taskPanelActions(task,steps,quota,busy){
   }
   return actions;
 }
+// Fas 7.1: ägarens uttryckliga arkivering, återställning och radering.
+const TASK_MANAGE_ACTIONS=["task_panel_archive","task_panel_restore","task_panel_delete"];
+const TASK_ARCHIVABLE=["planned","in_progress","awaiting_review","awaiting_approval","review_needs_work","awaiting_recovery","completed","blocked","failed"];
+async function taskArchiveRecord(id,env){
+  const row=await env.DB.prepare("SELECT message FROM task_events_v1 WHERE task_id=? AND event_type='task_archived' ORDER BY id DESC LIMIT 1").bind(id).first();
+  const data=taskRunJson(row?.message);
+  return data&&TASK_ARCHIVABLE.includes(data.previousStatus)?data:null;
+}
+async function taskPanelManage(body,env,user){
+  if(user.username!==OWNER_USERNAME)return {error:"Åtkomst nekad."};
+  if(body.confirm!==true||typeof body.id!=="string"||!TASK_ID_PATTERN.test(body.id)||
+    !Number.isSafeInteger(body.expectedEventId)||body.expectedEventId<0||
+    ![...TASK_ARCHIVABLE,"archived"].includes(body.expectedStatus))
+    return {error:"Välj uppdraget på nytt och bekräfta åtgärden."};
+  const id=body.id.toLowerCase(),action=body.action;
+  if(action==="task_panel_archive"&&!TASK_ARCHIVABLE.includes(body.expectedStatus)||
+     action==="task_panel_restore"&&body.expectedStatus!=="archived")
+    return {error:"Uppdragets status tillåter inte åtgärden."};
+  const guard=`id=? AND status=?
+    AND (SELECT COALESCE(MAX(id),0) FROM task_events_v1 WHERE task_id=?)=?
+    AND NOT EXISTS (SELECT 1 FROM task_steps_v1 WHERE task_id=? AND status='running')
+    AND NOT EXISTS (${TASK_BATCH_ACTIVE})`;
+  const args=[id,body.expectedStatus,id,body.expectedEventId,id,id,batchCutoff()];
+  const conflict="Uppdraget har ändrats eller är upptaget. Uppdatera listan innan du försöker igen.";
+  const nonce=crypto.randomUUID();
+  if(action==="task_panel_delete"){
+    // Unik, tillfällig claim i samma transaktion. Barnrader tas bort före
+    // huvudraden, och bara om just denna radering tog claimen.
+    const marker="deleting:"+nonce;
+    const result=await env.DB.batch([
+      env.DB.prepare(`UPDATE tasks_v1 SET status=? WHERE ${guard}`).bind(marker,...args),
+      env.DB.prepare("DELETE FROM task_steps_v1 WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks_v1 WHERE id=? AND status=?)").bind(id,id,marker),
+      env.DB.prepare("DELETE FROM task_events_v1 WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks_v1 WHERE id=? AND status=?)").bind(id,id,marker),
+      env.DB.prepare("DELETE FROM tasks_v1 WHERE id=? AND status=?").bind(id,marker)
+    ]);
+    if(result[0]?.meta?.changes!==1||result[3]?.meta?.changes!==1)return {error:conflict};
+    return {success:true,deleted:true,message:"Uppdraget är raderat. Uppdragskvoten är oförändrad."};
+  }
+  const archive=action==="task_panel_restore"?await taskArchiveRecord(id,env):null;
+  if(action==="task_panel_restore"&&!archive)return {error:"Tidigare status saknas. Ingen återställning gjordes."};
+  const next=action==="task_panel_archive"?"archived":archive.previousStatus;
+  const event=action==="task_panel_archive"?"task_archived":"task_restored";
+  const message=JSON.stringify({nonce,previousStatus:body.expectedStatus,nextStatus:next});
+  const result=await env.DB.batch([
+    env.DB.prepare(`INSERT INTO task_events_v1(task_id,event_type,message) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM tasks_v1 WHERE ${guard})`).bind(id,event,message,...args),
+    env.DB.prepare("UPDATE tasks_v1 SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM task_events_v1 WHERE task_id=? AND event_type=? AND message=?)").bind(next,id,body.expectedStatus,id,event,message)
+  ]);
+  if(result[0]?.meta?.changes!==1||result[1]?.meta?.changes!==1)return {error:conflict};
+  return {success:true,message:next==="archived"?"Uppdraget är arkiverat.":"Uppdraget är återställt."};
+}
+
 async function taskPanelRead(body,env,user){
   if(user.username!==OWNER_USERNAME)return {error:"Åtkomst nekad."};
   const quota=await agentQuotaSnapshot(env);
   if(body.action==="task_panel_quota")return {success:true,quota};
+  if(TASK_MANAGE_ACTIONS.includes(body.action))return taskPanelManage(body,env,user);
   await ensureProjects(env);
   // Projektkoppling är en händelse med id, inte projektets privata anteckningar.
   const link="LEFT JOIN task_events_v1 l ON l.id=(SELECT MAX(id) FROM task_events_v1 WHERE task_id=t.id AND event_type='project_linked') LEFT JOIN enzo_projects_v1 p ON p.id=l.message AND p.user_id=?";
   if(body.action==="task_panel_list"){
     const projects=(await env.DB.prepare("SELECT id,name,status FROM enzo_projects_v1 WHERE user_id=? ORDER BY name LIMIT ?").bind(user.id,PROJECT_MAX).all()).results||[];
-    const rows=(await env.DB.prepare(`SELECT t.id,t.goal,t.status,t.updated_at,p.name AS project_name,p.id AS project_id,
+    const readGroup=async archived=>(await env.DB.prepare(`SELECT t.id,t.goal,t.status,t.updated_at,p.name AS project_name,p.id AS project_id,
       (SELECT COUNT(*) FROM task_steps_v1 WHERE task_id=t.id AND status='drafted') AS drafted,
       (SELECT COUNT(*) FROM task_steps_v1 WHERE task_id=t.id) AS total FROM tasks_v1 t ${link}
-      ORDER BY t.updated_at DESC,t.id DESC LIMIT 50`).bind(user.id).all()).results||[];
+      WHERE t.status${archived?"=":"<>"}'archived' ORDER BY t.updated_at DESC,t.id DESC LIMIT 50`).bind(user.id).all()).results||[];
+    const rows=[...await readGroup(false),...await readGroup(true)];
     return {success:true,quota,projects,tasks:rows.map(r=>({...r,label:taskStatusLabel(r.status)}))};
   }
   if(body.action!=="task_panel_detail"||typeof body.id!=="string"||!TASK_ID_PATTERN.test(body.id))return {error:"Ange ett giltigt uppdrag."};
   const id=body.id.toLowerCase();
-  const task=await env.DB.prepare(`SELECT t.id,t.goal,t.status,t.result,t.error,t.updated_at,p.name AS project_name,p.id AS project_id FROM tasks_v1 t ${link} WHERE t.id=?`).bind(user.id,id).first();
+  const task=await env.DB.prepare(`SELECT t.id,t.goal,t.status,t.result,t.error,t.updated_at,p.name AS project_name,p.id AS project_id,(SELECT COALESCE(MAX(id),0) FROM task_events_v1 WHERE task_id=t.id) AS event_revision FROM tasks_v1 t ${link} WHERE t.id=?`).bind(user.id,id).first();
   if(!task)return {error:"Uppdraget finns inte."};
   const steps=(await env.DB.prepare("SELECT step_number,instruction,status,attempts,result,error FROM task_steps_v1 WHERE task_id=? ORDER BY step_number LIMIT 6").bind(id).all()).results||[];
   const busy=await activeTaskBatch(id,env);
-  const r=task.status==="awaiting_recovery"?recoveryRecord(task.result):null;
+  const archived=task.status==="archived"?await taskArchiveRecord(id,env):null;
+  const originalStatus=archived?.previousStatus||task.status;
+  const r=originalStatus==="awaiting_recovery"?recoveryRecord(task.result):null;
   const report=reviewRecord(task.result)||reviewRecord(r?.previousResult);
-  const {result:raw,...safe}=task;
-  return {success:true,quota,task:{...safe,label:taskStatusLabel(task.status),busy},
-    steps:steps.map(s=>({...s,label:taskStatusLabel(s.status)})),actions:taskPanelActions(task,steps,quota,busy),
+  const {result:raw,event_revision,...safe}=task;
+  const manageable=!busy&&!steps.some(s=>s.status==="running")&&[...TASK_ARCHIVABLE,"archived"].includes(task.status);
+  const management={eventId:event_revision,archive:manageable&&task.status!=="archived",restore:manageable&&!!archived,delete:manageable};
+  return {success:true,quota,task:{...safe,label:taskStatusLabel(task.status),busy,archivedFrom:archived?.previousStatus||null},
+    steps:steps.map(s=>({...s,label:taskStatusLabel(s.status)})),actions:taskPanelActions(task,steps,quota,busy),management,
     report:report?.state==="saved"?renderTaskReview(task,report):"",recovery:r?describeRecovery(id,r):""};
 }
 
@@ -3751,7 +3810,7 @@ export default {
       const isFileAction = typeof body.action==="string" && body.action.startsWith("file_");
       const isChatLibraryAction = typeof body.action==="string" && body.action.startsWith("chat_");
       const isProjectAction = typeof body.action==="string"&&body.action.startsWith("project_");
-      const isTaskPanelRead=["task_panel_list","task_panel_detail","task_panel_quota"].includes(body.action);
+      const isTaskPanelRead=["task_panel_list","task_panel_detail","task_panel_quota",...TASK_MANAGE_ACTIONS].includes(body.action);
       const panel = isFileAction || isChatLibraryAction || isProjectAction || isTaskPanelRead || /^(calendar_(list|save|delete)|memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
 
       if (panel
