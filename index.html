@@ -508,6 +508,8 @@
     .task-step summary { cursor:pointer; color:#e9e9ff; font-weight:600; line-height:1.5; }
     .task-step .answer-content { margin:12px 0 0; }
     .task-step-state { display:block; color:#bdb2d5; font-size:12px; font-weight:400; margin:4px 0 0 16px; }
+    .task-manage { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 15px; }
+    .task-manage .task-delete { color:#f0a3a3; border-color:#85525e; }
     .task-step[data-status="drafted"] .task-step-state { color:#a0f4ca; }
     .task-error { color:#f0a3a3; }
     #taskResult { margin-top:10px; overflow-wrap:anywhere; }
@@ -2014,6 +2016,7 @@
       $("taskPlanHint").textContent=!taskQuota?"Uppdatera för att läsa in uppdragsgränsen.":taskQuota.remaining<=0?"Du kan skriva ett uppdrag nu. Skapa planen när en plats blir ledig.":"Du får se planen innan något arbete startar.";
       for(const id of ["taskActiveList","taskDoneList","taskArchivedList"])for(const button of $(id).querySelectorAll("button"))button.disabled=busy;
       for(const button of $("taskActionButtons").querySelectorAll("button"))button.disabled=busy||button.dataset.allowed!=="true";
+      for(const button of $("taskDetail").querySelectorAll("button"))if(button.dataset.manage)button.disabled=busy||button.dataset.allowed!=="true";
     }
     function drawTaskLists(){
       const active=$("taskActiveList"),done=$("taskDoneList"),archived=$("taskArchivedList");
@@ -2030,7 +2033,7 @@
       if(!active.children.length)taskNode("p",active,"Inga pågående uppdrag.","muted");
       if(!done.children.length)taskNode("p",done,"Inga slutförda uppdrag ännu.","muted");
       $("taskArchivedListBox").hidden=!archived.children.length;
-      $("taskCount").textContent=taskRows.length>=50?"Visar 50 senaste uppdrag.":"";
+      $("taskCount").textContent=taskRows.filter(t=>t.status!=="archived").length>=50||taskRows.filter(t=>t.status==="archived").length>=50?"Visar högst 50 senaste uppdrag per grupp.":"";
       taskControls();
     }
     function drawTaskRows(projects){
@@ -2066,8 +2069,19 @@
       const badge=taskNode("p",area,t.busy?"Arbetar – uppdatera för ny status":taskStatus(t),"task-status");badge.dataset.status=t.status;
       taskNode("h2",area,t.goal);
       if(t.project_name)taskNode("p",area,"Projekt: "+t.project_name,"muted");
+      if(t.status==="archived")taskNode("p",area,"Arkiverat. Återställ uppdraget för att arbeta vidare.","muted");
+      const manage=detail.management;
+      if(manage&&(manage.archive||manage.restore||manage.delete)){
+        const controls=taskNode("div",area,undefined,"task-manage");
+        for(const [key,label] of [["archive","Arkivera"],["restore","Återställ"],["delete","Radera uppdrag"]]){
+          if(!manage[key])continue;
+          const button=taskNode("button",controls,label,key==="delete"?"secondary task-delete":"secondary");
+          button.type="button";button.dataset.manage=key;button.dataset.allowed="true";
+          button.addEventListener("click",()=>manageTask(key,detail));
+        }
+      }
       const progress=taskNode("progress",area);progress.max=Math.max(1,steps.length);progress.value=steps.filter(s=>s.status==="drafted").length;progress.setAttribute("aria-label","Sparade delutkast");
-      taskNode("p",area,progress.value+" av "+steps.length+" delsteg har sparade utkast"+(t.status==="completed"?". Rapporten är godkänd.":". Slutligt godkännande återstår."),"muted");
+      taskNode("p",area,progress.value+" av "+steps.length+" delsteg har sparade utkast"+(t.status==="completed"||t.archivedFrom==="completed"?". Rapporten är godkänd.":t.status==="archived"?".":". Slutligt godkännande återstår."),"muted");
       if(t.error)taskNode("p",area,t.error,"task-error");
       taskNode("h3",area,"Plan och delresultat");
       for(const step of steps){
@@ -2107,11 +2121,12 @@
         button.addEventListener("click",()=>performTaskAction(action));
         taskNode("p",tech,"Åtgärd: "+action.message+" · högst "+action.cost+" platser");
       }
-      if(!actions.length)taskNode("p",buttons,t.status==="completed"?"Uppdraget är godkänt.":t.busy?"Enzo arbetar. Uppdatera för att se ny status.":"Ingen ny åtgärd är tillgänglig just nu.","muted");
+      if(!actions.length)taskNode("p",buttons,t.status==="archived"?"Inget arbete startas medan uppdraget är arkiverat.":t.status==="completed"?"Uppdraget är godkänt.":t.busy?"Enzo arbetar. Uppdatera för att se ny status.":"Ingen ny åtgärd är tillgänglig just nu.","muted");
       taskControls();
     }
     function invalidateTaskActions(){
-      if(taskDetail)taskDetail.actions=[];
+      if(taskDetail){taskDetail.actions=[];taskDetail.management=null;}
+      for(const button of $("taskDetail").querySelectorAll("button"))if(button.dataset.manage){button.dataset.allowed="false";button.disabled=true;}
       for(const button of $("taskActionButtons").querySelectorAll("button")){button.dataset.allowed="false";button.disabled=true;}
     }
     async function runTaskPanel(work){
@@ -2138,9 +2153,30 @@
       return runTaskPanel(async active=>{
         const current=taskDetail?.task?.id;
         await loadTaskRows(active);if(!active())return;
-        if(current)await loadTaskDetail(current,active);
+        if(current&&taskRows.some(t=>t.id===current))await loadTaskDetail(current,active);
         else drawTaskDetail(null);
         if(active())taskFeedback("");
+      });
+    }
+    async function manageTask(key,detail){
+      if(taskBusy||taskDetail!==detail||!detail.management?.[key])return;
+      const t=detail.task,management=detail.management;
+      const promptText=key==="delete"?"Radera uppdraget permanent?\n\n"+t.goal.slice(0,200)+"\n\nPlan, delresultat och uppdragshistorik tas bort från Enzo. Egna sparade filer påverkas inte. Kvoten frigörs inte.":
+        key==="archive"?"Arkivera detta uppdrag? Du kan återställa det senare. Inga kvotplatser frigörs.":"Återställa uppdraget? Inget arbete startar automatiskt.";
+      if(!confirm(promptText))return;
+      await runTaskPanel(async active=>{
+        invalidateTaskActions();showTaskReply("");
+        taskFeedback(key==="delete"?"Raderar uppdrag…":key==="archive"?"Arkiverar uppdrag…":"Återställer uppdrag…");
+        const response=await apiRequest({action:"task_panel_"+key,id:t.id,expectedStatus:t.status,expectedEventId:management.eventId,confirm:true},true);
+        if(!active())return;
+        if(!response.success||key==="delete"&&response.deleted!==true)throw new Error("Ändringen kunde inte bekräftas.");
+        if(key==="delete"||key==="archive")drawTaskDetail(null);
+        await loadTaskRows(active);if(!active())return;
+        if(key==="restore")await loadTaskDetail(t.id,active);
+        if(active()){
+          if(key==="archive")$("taskArchivedListBox").open=false;
+          taskFeedback(response.message||"Ändringen är sparad.");
+        }
       });
     }
     async function performTaskAction(action){
