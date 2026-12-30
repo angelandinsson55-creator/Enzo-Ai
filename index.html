@@ -178,6 +178,77 @@
       color: #72eaff;
     }
 
+    /* Svarens typografi. Råtexten används fortfarande vid kopiering och export. */
+    .message.assistant {
+      border-left: 1px solid #35304e;
+      padding: 18px 20px;
+      background: #13162a;
+      white-space: normal;
+    }
+    .answer-content {
+      font-size: 15.5px;
+      line-height: 1.72;
+      min-width: 0;
+      color: #e9e9ff;
+    }
+    .answer-content > :first-child { margin-top: 0; }
+    .answer-content > :last-child { margin-bottom: 0; }
+    .answer-content p { margin: 0 0 .85em; }
+    .answer-content strong { font-weight: 750; color: #f7f3ff; }
+    .answer-content h2, .answer-content h3, .answer-content h4,
+    .answer-content h5, .answer-content h6 {
+      color: #e3c9ff;
+      font-weight: 700;
+      line-height: 1.35;
+      margin: 1.1em 0 .45em;
+      letter-spacing: -.015em;
+    }
+    .answer-content h2 { font-size: 1.4em; }
+    .answer-content h3 { font-size: 1.23em; }
+    .answer-content h4 { font-size: 1.1em; }
+    .answer-content h5, .answer-content h6 { font-size: 1em; }
+    .answer-content ul, .answer-content ol { margin: .5em 0 1em; padding-inline-start: 1.6em; }
+    .answer-content li { padding-inline-start: .2em; margin: .35em 0; }
+    .answer-content li > ul, .answer-content li > ol { margin: .25em 0; }
+    .answer-content li::marker { color: #c99aff; }
+    .answer-content hr { border: 0; border-top: 1px solid #413656; margin: 1.2em 0; }
+    .answer-content blockquote {
+      border-left: 3px solid #a87ce9; color: #c9c4e3;
+      background: #1b1933; margin: .85em 0; padding: .6em .9em;
+      white-space: pre-wrap; border-radius: 0 7px 7px 0;
+    }
+    .answer-content code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: .88em; background: #24203c; color: #e7d4ff;
+      padding: .15em .35em; border-radius: 4px; white-space: pre-wrap;
+    }
+    .answer-content pre {
+      margin: .9em 0; padding: 14px; background: #0b0d1b;
+      border: 1px solid #38334f; border-radius: 9px;
+      max-width: 100%; overflow-x: auto; white-space: pre;
+    }
+    .answer-content pre code { padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
+    .answer-content .answer-table-scroll {
+      max-width: 100%; overflow-x: auto; margin: .9em 0;
+      border: 1px solid #3c3657; border-radius: 8px;
+    }
+    .answer-content table { border-collapse: collapse; width: 100%; font-size: .94em; }
+    .answer-content th, .answer-content td { padding: .65em .8em; vertical-align: top; border-bottom: 1px solid #36324e; min-width: 95px; }
+    .answer-content th { background: #24203c; color: #f1e5ff; font-weight: 700; }
+    .answer-content tbody tr:nth-child(even) { background: #19192f; }
+    .answer-content tbody tr:last-child td { border-bottom: 0; }
+    .answer-content .answer-sources {
+      white-space: pre-wrap; margin-top: 1.2em; border-top: 1px solid #413656;
+      padding-top: .9em; font-size: .88em; color: #b6b5d3;
+    }
+    .answer-content .answer-sources a { color: #72eaff; text-decoration: underline; }
+    .message.assistant .copy-button { margin-top: 14px; }
+    .message.assistant > .muted:last-child { margin-top: 8px; }
+    @media (max-width: 600px) {
+      .message.assistant { padding: 14px 12px; }
+      .answer-content { font-size: 15px; }
+    }
+
     .copy-button {
       margin-top: 10px;
       background: transparent;
@@ -1636,6 +1707,202 @@
       location.reload();
     });
 
+    // Begränsad Markdown för visning av AI-svar. Skapar bara fasta DOM-element;
+    // aldrig HTML från modellen, bildhämtning eller klickbara modellgenererade länkar.
+    function markdownElement(tag, parent, value) {
+      const node = document.createElement(tag);
+      if (value !== undefined) node.textContent = value;
+      parent.append(node);
+      return node;
+    }
+
+    function markdownInline(parent, value, depth = 0) {
+      if (depth >= 6 || value.length > 4096) { parent.append(value); return; }
+      // Kod och citerad HTML förblir text. Escapes för enstaka tecken respekteras.
+      const pattern = /(`{1,8})([^\n]*?)\1|\\([\\`*_##~|>\[\]])|(\*\*\*|___|\*\*|__|~~|\*|_)(?=\S)([^\n]+?)(?<=\S)\4(?![*_])/g;
+      let end = 0;
+      for (const match of value.matchAll(pattern)) {
+        const [whole, ticks, code, escaped, marker, content] = match;
+        // Undvik kursivering i identifierare, t.ex. task_run_id.
+        if (marker && marker.startsWith("_") &&
+          (/\w/.test(value[match.index - 1] || "") || /\w/.test(value[match.index + whole.length] || ""))) continue;
+        parent.append(value.slice(end, match.index));
+        if (ticks) markdownElement("code", parent, code);
+        else if (escaped) parent.append(escaped);
+        else {
+          const tag = marker === "~~" ? "del" : marker.length === 1 ? "em" : "strong";
+          let node = markdownElement(tag, parent);
+          if (marker.length === 3) node = markdownElement("em", node);
+          markdownInline(node, content, depth + 1);
+        }
+        end = match.index + whole.length;
+      }
+      parent.append(value.slice(end));
+    }
+
+    function markdownTableCells(line) {
+      // Pipes i inlinekod eller med backslash är cellinnehåll, inte avgränsare.
+      const cells = [];
+      let cell = "", ticks = 0;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === "\\" && line[i + 1] === "|") { cell += "\\|"; i++; continue; }
+        if (ch === "`") {
+          let count = 1;
+          while (line[i + count] === "`") count++;
+          if (ticks === count) ticks = 0;
+          else if (!ticks) ticks = count;
+          cell += "`".repeat(count); i += count - 1; continue;
+        }
+        if (ch === "|" && !ticks) { cells.push(cell.trim()); cell = ""; }
+        else cell += ch;
+      }
+      cells.push(cell.trim());
+      if (!cells[0] && line.trimStart().startsWith("|")) cells.shift();
+      if (!cells.at(-1) && line.trimEnd().endsWith("|")) cells.pop();
+      return cells;
+    }
+
+    function renderAssistantText(container, raw, allowSources = true) {
+      const fragment = document.createDocumentFragment();
+      // Visa äldre råa / överstora svar utan dyr bearbetning.
+      if (raw.length > 50000) {
+        const plain = markdownElement("p", fragment, raw);
+        plain.style.whiteSpace = "pre-wrap";
+        container.replaceChildren(fragment);
+        return;
+      }
+      let sourceStart = allowSources ? raw.lastIndexOf("\n\nKällunderlag (kontrollera att det stöder respektive påstående):\n") : -1;
+      const fence = /^\s{0,3}(`{3,}|~{3,})([^\s`~]*)\s*$/;
+      if (sourceStart >= 0) {
+        // En rubrik som bara är ett exempel i ett avslutat kodblock är ingen källsektion.
+        let open = null;
+        let offset = 0;
+        for (const line of raw.split("\n")) {
+          const marker = line.match(fence);
+          if (offset > sourceStart && open && marker && !marker[2] &&
+              marker[1][0] === open[0] && marker[1].length >= open.length) {
+            sourceStart = -1; break;
+          }
+          if (offset > sourceStart && !open) break;
+          if (marker) {
+            if (!open) open = marker[1];
+            else if (!marker[2] && marker[1][0] === open[0] && marker[1].length >= open.length) open = null;
+          }
+          offset += line.length + 1;
+        }
+      }
+      const lines = (sourceStart < 0 ? raw : raw.slice(0, sourceStart)).replace(/\r\n?/g, "\n").split("\n");
+      const heading = /^\s{0,3}(#{1,6})\s+(.+)$/;
+      const rule = /^\s{0,3}(?:\*\s*\*\s*\*[*\s]*|-\s*-\s*-[-\s]*|_\s*_\s*_[ _]*)$/;
+      const item = /^(\s*)([-+*]|\d{1,6}[.)])\s+(.+)$/;
+      const quote = /^\s{0,3}>\s?(.*)$/;
+      const tableAt = i => {
+        if (i + 1 >= lines.length || !lines[i].includes("|")) return false;
+        const a = markdownTableCells(lines[i]), b = markdownTableCells(lines[i + 1]);
+        return a.length >= 2 && a.length <= 20 && a.length === b.length && b.every(c => /^:?-{3,}:?$/.test(c));
+      };
+      const special = i => fence.test(lines[i]) || heading.test(lines[i]) ||
+        rule.test(lines[i]) || item.test(lines[i]) || quote.test(lines[i]) || tableAt(i);
+      for (let i = 0; i < lines.length;) {
+        const line = lines[i];
+        if (!line.trim()) { i++; continue; }
+        const opening = line.match(fence);
+        if (opening) {
+          const pre = markdownElement("pre", fragment), code = markdownElement("code", pre);
+          const parts = [];
+          i++;
+          while (i < lines.length) {
+            const closing = lines[i].trim();
+            if (closing.length >= opening[1].length && [...closing].every(c => c === opening[1][0])) { i++; break; }
+            parts.push(lines[i++]);
+          }
+          code.textContent = parts.join("\n");
+          continue;
+        }
+        const h = line.match(heading);
+        if (h) {
+          markdownInline(markdownElement("h" + Math.min(6, h[1].length + 1), fragment), h[2].replace(/\s+#+\s*$/, ""));
+          i++; continue;
+        }
+        if (rule.test(line)) { markdownElement("hr", fragment); i++; continue; }
+        if (tableAt(i)) {
+          const scroller = markdownElement("div", fragment);
+          scroller.className = "answer-table-scroll";
+          const table = markdownElement("table", scroller);
+          const headers = markdownTableCells(line);
+          const aligns = markdownTableCells(lines[i + 1]).map(c => c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left");
+          const row = markdownElement("tr", markdownElement("thead", table));
+          headers.forEach((v, j) => { const cell = markdownElement("th", row); cell.scope = "col"; cell.style.textAlign = aligns[j]; markdownInline(cell, v); });
+          const body = markdownElement("tbody", table);
+          i += 2;
+          while (i < lines.length && lines[i].includes("|")) {
+            const values = markdownTableCells(lines[i]);
+            if (values.length !== headers.length) break;
+            const tr = markdownElement("tr", body);
+            values.forEach((v, j) => { const cell = markdownElement("td", tr); cell.style.textAlign = aligns[j]; markdownInline(cell, v); });
+            i++;
+          }
+          continue;
+        }
+        if (item.test(line)) {
+          const stack = [];
+          while (i < lines.length) {
+            const m = lines[i].match(item);
+            if (!m || rule.test(lines[i])) break;
+            const indent = Math.min(12, m[1].replace(/\t/g, "    ").length);
+            const ordered = /^\d/.test(m[2]), tag = ordered ? "ol" : "ul";
+            while (stack.length && stack.at(-1).indent > indent) stack.pop();
+            if (stack.length && stack.at(-1).indent === indent && stack.at(-1).tag !== tag) stack.pop();
+            let entry = stack.at(-1);
+            if (!entry || entry.indent !== indent) {
+              if (stack.length >= 4) entry = stack.at(-1);
+              else {
+                const list = markdownElement(tag, entry?.last || fragment);
+                if (ordered) list.start = parseInt(m[2], 10);
+                entry = { list, indent, tag, last: null }; stack.push(entry);
+              }
+            }
+            entry.last = markdownElement("li", entry.list);
+            markdownInline(entry.last, m[3]);
+            i++;
+          }
+          continue;
+        }
+        if (quote.test(line)) {
+          const block = markdownElement("blockquote", fragment);
+          const parts = [];
+          while (i < lines.length && quote.test(lines[i])) parts.push(lines[i++].match(quote)[1]);
+          markdownInline(block, parts.join("\n"));
+          continue;
+        }
+        const parts = [line]; i++;
+        while (i < lines.length && lines[i].trim() && !special(i)) parts.push(lines[i++]);
+        const p = markdownElement("p", fragment);
+        parts.forEach((part, j) => { if (j) markdownElement("br", p); markdownInline(p, part); });
+      }
+      if (sourceStart >= 0) {
+        const sources = markdownElement("div", fragment);
+        sources.className = "answer-sources";
+        const sourceLines = raw.slice(sourceStart + 2).split("\n");
+        for (let i = 0; i < sourceLines.length; i++) {
+          const part = sourceLines[i].trimEnd();
+          if (i) sources.append("\n");
+          if (!/^https?:\/\/\S+$/.test(part) || !/^\[K\d+\] /.test(sourceLines[i - 1] || "")) {
+            sources.append(part); continue;
+          }
+          // Samma källsektion som tidigare; endast absoluta HTTP(S)-länkar.
+          try {
+            const url = new URL(part);
+            if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) { sources.append(part); continue; }
+            const link = markdownElement("a", sources, part);
+            link.href = url.href; link.target = "_blank"; link.rel = "noopener noreferrer";
+          } catch { sources.append(part); }
+        }
+      }
+      container.replaceChildren(fragment);
+    }
+
     function addMessage(text, sender, saveable = false, pending = false) {
       const wrapper = document.createElement("div");
       wrapper.className = "message " + sender;
@@ -1645,18 +1912,10 @@
       label.textContent = sender === "user" ? "DU" : "ENZO";
 
       const content = document.createElement("div");
-      const start = sender === "user" ? -1 : text.lastIndexOf("\n\nKällunderlag (kontrollera");
-      content.textContent = start < 0 ? text : text.slice(0, start);
-      if (start >= 0) {
-        for (const part of text.slice(start).split(/(https?:\/\/\S+)/)) {
-          if (!/^https?:/.test(part)) { content.append(part); continue; }
-          const link = document.createElement("a");
-          link.href = link.textContent = part;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          link.style.color = "#72eaff";
-          content.append(link);
-        }
+      if (sender === "user") content.textContent = text;
+      else {
+        content.className = "answer-content";
+        renderAssistantText(content, text, !pending);
       }
 
       wrapper.appendChild(label);
@@ -1823,7 +2082,7 @@
       const controller = new AbortController();
       activeChatController = controller;
       const started = performance.now();
-      let streamedText = "", firstTextAt = null;
+      let streamedText = "", firstTextAt = null, lastPaintAt = -Infinity;
 
       try {
         const result = await apiRequest({
@@ -1839,9 +2098,14 @@
             if (!chatActive()) return;
             if (firstTextAt === null) firstTextAt = performance.now();
             streamedText = text;
-            loading.children[1].textContent = text;
+            // Rendera första texten direkt, men begränsa DOM-uppdateringar under strömning.
+            const now = performance.now();
+            if (now - lastPaintAt >= 80) {
+              renderAssistantText(loading.children[1], text, false);
+              lastPaintAt = now;
+              messages.scrollTop = messages.scrollHeight;
+            }
             sendButton.textContent = "Svarar...";
-            messages.scrollTop = messages.scrollHeight;
           }
         });
 
@@ -1884,8 +2148,10 @@
           return;
         }
         if (streamedText) {
-          loading.children[1].textContent = streamedText +
-            "\n\n⚠️ Avbrutet svar – inte sparat i samtalshistoriken. " + error.message;
+          renderAssistantText(loading.children[1], streamedText, false);
+          const warning = markdownElement("p", loading.children[1],
+            "⚠️ Avbrutet svar – inte sparat i samtalshistoriken. " + error.message);
+          warning.className = "muted";
         } else {
           loading.remove();
           addMessage(error.message, "assistant");
