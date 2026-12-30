@@ -1187,7 +1187,7 @@ function cleanHistory(history) {
     .filter(item => item.content);
 }
 
-async function ask(env, messages, { maxTokens = 2000, think = false, timeout = 60000 } = {}) {
+async function ask(env, messages, { maxTokens = 2000, think = false, timeout = 60000, attempt = null } = {}) {
   let timer;
 
   try {
@@ -1203,8 +1203,10 @@ async function ask(env, messages, { maxTokens = 2000, think = false, timeout = 6
     ]);
 
     const text = getAIText(result);
+    if (attempt && (!text || text === NO_ANSWER)) attempt.failure = "empty";
     return text === NO_ANSWER ? "" : text;
   } catch (error) {
+    if (attempt) attempt.failure = /timeout|timed out/i.test(String(error?.message || "")) ? "timeout" : "error";
     console.error("ENZO AI:", error?.name, error?.message);
     return "";
   } finally {
@@ -2821,7 +2823,8 @@ async function handleChat(body, env, user, metrics, requestStarted) {
 
   // "Tänk noga: ..." och "Avancerat:" begär extra noggrannhet.
   const think = /^tänk noga(?=\s|:|,|$)[:,]?\s*/i;
-  const thinkHard = think.test(message) || selectedMode === "avancerat";
+  const explicitThinking = think.test(message);
+  const thinkHard = explicitThinking || selectedMode === "avancerat";
   if (thinkHard) metrics.mode = "avancerat";
 
   if (thinkHard) {
@@ -3147,7 +3150,11 @@ ${extraContext}
   ];
 
   // 3. Svara
-  const useThinking = careful && plan.level === "important";
+  // Fas 6.3.1: avancerat behåller planering och självgranskning, men
+  // undviker den extra interna tänkfasen som orsakade väntetidsproblem.
+  // Uttryckligt "Tänk noga:" och automatiskt viktiga frågor behåller den.
+  const advancedWithoutThinking = selectedMode === "avancerat" && !explicitThinking;
+  const useThinking = careful && plan.level === "important" && !advancedWithoutThinking;
   const answerStart = Date.now();
   metrics.aiCalls++;
   // Endast verifierat direkta text-/kunskapsfrågor utan källor, filer,
@@ -3158,14 +3165,22 @@ ${extraContext}
     return streamDirectAnswer(env, base, metrics, requestStarted,
       Math.max(1000, Math.min(75000, timeLeft(started))));
   }
+  const answerAttempt = {};
   let answer = await ask(env, base, {
     maxTokens: useThinking ? 8000 : wantsFile ? 6000 : careful ? 3000 : 2000,
     think: useThinking,
-    timeout: Math.max(1000, Math.min(75000, timeLeft(started)))
+    timeout: Math.max(1000, Math.min(advancedWithoutThinking ? 45000 : 75000, timeLeft(started))),
+    attempt: answerAttempt
   });
 
   metrics.answerMs = Date.now() - answerStart;
-  if (!answer) return { reply: NO_ANSWER };
+  if (!answer) {
+    if (answerAttempt.failure === "timeout") return { reply:
+      "Tidsgränsen nåddes innan ett komplett svar kunde skapas. Ingen automatisk omkörning gjordes." +
+      (explicitThinking ? " Prova Avancerat: för planering och granskning utan extra intern tänkfas."
+        : " Prova att dela upp frågan i mindre delar.") };
+    return { reply: NO_ANSWER };
+  }
 
   // 4. Självgranska stora uppdrag, om tiden räcker
   if (careful) {
@@ -3180,7 +3195,7 @@ ${extraContext}
             role: "user",
             content: "Granska utkastet kritiskt: fel, motsägelser, räknefel, obelagda påståenden, antaganden som ser ut som fakta och missade krav i mitt uppdrag. Vid research: säkerställ att varje käll-ID faktiskt stödjer påståendet, att officiella källor inte förväxlas med tredjepartskällor, att jämförda uppgifter har rätt referensdatum och enheter. Gissa inte saknade fakta. Behåll käll-ID:n, skriv inga egna länkar. Skriv sedan ENDAST det förbättrade slutliga svaret, utan att nämna granskningen."
           }
-        ], { maxTokens: wantsFile ? 6000 : 3000, timeout: remaining })
+        ], { maxTokens: wantsFile ? 6000 : 3000, timeout: advancedWithoutThinking ? Math.min(remaining, 25000) : remaining })
       : "";
 
     metrics.reviewMs = Date.now() - reviewStart;
@@ -3443,3 +3458,6 @@ export default {
     }
   }
 };
+
+
+
