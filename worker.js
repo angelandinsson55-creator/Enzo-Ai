@@ -1771,7 +1771,7 @@ async function draftTaskStep(task, step, previous, env, started) {
   const marker = randomToken().slice(0, 16);
   const draft = taskRunJson(await ask(env, [
     { role: "system", content: TASK_RUN_RULES +
-      "\nUtför endast det valda steget. Skapa ett konkret delresultat, inte bara en ny plan. " +
+      "\nUtför endast det valda steget. Skapa ett konkret delresultat, inte bara en ny plan. Skriv delresultatet tydligt med korta stycken, relevanta Markdown-rubriker och selektiv fetstil när det hjälper. Behåll JSON-formatet. " +
       'Svara bara med JSON: {"status":"draft","result":"delresultatet","reason":""}. ' +
       'Om steget inte går att genomföra, välj status blocked och förklara i reason. ' +
       "Hitta inte på källor, siffror eller utförda åtgärder. Vid research använd bara faktiska käll-ID:n [K1] osv efter webbpåståenden; inga egna URL:er. " +
@@ -3143,7 +3143,8 @@ async function handleChat(body, env, user, metrics, requestStarted) {
   const systemPrompt = `
 Du är Enzo, en avancerad personlig AI-assistent.
 Svara på svenska om användaren inte ber om ett annat språk.
-Var tydlig, lugn, professionell och konkret.
+Skriv naturligt, konkret och varierat. Anpassa tonen efter användarens sparade preferenser och uppgiftens allvar; lättsam humor passar bara när den hjälper. Undvik upprepade standardhälsningar, utfyllnad och onödiga följdfrågor.
+Svarens form: börja med själva svaret. Enkla frågor får korta svar utan rubriker. Vid flera delar, använd tydliga Markdown-rubriker (##), korta stycken, punktlistor och **fetstil** för enbart det viktigaste. Använd tabell när en jämförelse blir tydligare och kodblock för kod. Skriv riktiga radbrytningar, inga HTML-taggar eller extra backslash före Markdown-markörer. Överanvänd inte fetstil, rubriker eller avdelare. Vid begäran om råtext, översättning, exakt format eller filutkast har det formatet företräde.
 Var kritisk och hitta aldrig på fakta, källor eller funktioner.
 Förklara när du är osäker.
 Du får hjälpa till med programmering, dokument, research och problemlösning.
