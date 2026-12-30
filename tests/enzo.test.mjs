@@ -53,8 +53,9 @@ async function setup({ plan = { level: "simple" }, balance = 1000, url: hit = "h
   const sendRaw = body => worker.fetch(new Request("https://x.test", { method: "POST",
     headers: token ? { Authorization: "Bearer " + token } : {}, body: JSON.stringify(body) }), env);
   const send = async body => { const r = await sendRaw(body); return { status: r.status, ...await r.json() }; };
+  const sendAs=async (bearer,body)=>{const r=await worker.fetch(new Request("https://x.test",{method:"POST",headers:{Authorization:"Bearer "+bearer},body:JSON.stringify(body)}),env);return {status:r.status,...await r.json()};};
   token = (await send({ action: "register", username: "Twitchkungen009", password: "test-losenord-12", setupKey: "k" })).token;
-  return { db, dbCalls, ai, web, sent, tasks, send, sendRaw, logout: () => { token = null; } };
+  return { db, dbCalls, ai, web, sent, tasks, send, sendRaw, sendAs,currentToken:()=>token, logout: () => { token = null; } };
 }
 
 test("all data kräver inloggning", async () => {
@@ -864,7 +865,13 @@ test("6.7: frontend återställer kontext, tidigare filtext, bilagor och sparsta
   assert.match(open,/lastExportable=turn.assistant/);
   assert.match(html,/chatHistory=chatHistory.slice\(-12\)/);
   assert.match(html,/resetChatLibraryOnLogout\(\);/);
-  assert.doesNotMatch(html,/localStorage\./);
+  // 7.5 tillåter enbart de fyra ofarliga visningsvalen lokalt.
+  // Chattinnehåll, bilagor, token och annan kontodata får fortfarande inte lagras där.
+  const prefsStart=html.indexOf("    const PREF_KEY="),prefsEnd=html.indexOf("    function showChat(",prefsStart);
+  assert.ok(prefsStart>=0&&prefsEnd>prefsStart);
+  assert.doesNotMatch(html.slice(0,prefsStart)+html.slice(prefsEnd),/localStorage\./);
+  assert.deepEqual([...html.slice(prefsStart,prefsEnd).matchAll(/localStorage\.(getItem|setItem)\(([^)]*)\)/g)].map(m=>m[0]),
+    ["localStorage.getItem(PREF_KEY)","localStorage.setItem(PREF_KEY,serialized)","localStorage.getItem(PREF_KEY)"]);
 });
 test("6.7: frontend sparar först efter slutfört svar, inte bilagor eller avbrott",()=>{
   const html=read("index.html");
@@ -1412,3 +1419,169 @@ test("7.3 frontend: endast läsning av research, textbaserad rendering och sessi
   assert.match(html,/epoch===researchEpoch&&!!token&&token===getToken\(\)/);
   assert.match(html,/resetResearchOnLogout\(\);/);
 });
+
+test("7.4: sessionsstatus är privat och använder inte AI eller uppdragskvot",async()=>{
+  const t=await setup(),now=Math.floor(Date.now()/1000);
+  for(let i=0;i<25;i++)t.db.prepare("INSERT INTO rate_limits(bucket,created_at) VALUES(?,?)").run("agent:day",now);
+  const readQuota=()=>t.db.prepare("SELECT bucket,COUNT(*) n FROM rate_limits WHERE bucket<>'panel:minute' GROUP BY bucket ORDER BY bucket").all();
+  const before=readQuota(),r=await t.send({action:"security_panel_status"});
+  assert.equal(r.status,200);assert.equal(r.success,true);
+  assert.deepEqual(Object.keys(r.session).sort(),["activeSessions","checkedAt","expiresAt","otherSessions"]);
+  assert.equal(r.session.activeSessions,1);assert.equal(r.session.otherSessions,0);
+  assert.ok(r.session.expiresAt>now);
+  assert.equal(r.protection.passwordIterations,100000);assert.equal(r.protection.maxSessions,5);
+  assert.equal(r.protection.agentMaxPerDay,25);
+  const raw=JSON.stringify(r),u=t.db.prepare("SELECT * FROM users").get(),session=t.db.prepare("SELECT * FROM sessions").get();
+  for(const secret of [t.currentToken(),u.password_hash,u.password_salt,session.token_hash,"test-losenord-12"])assert.ok(!raw.includes(secret));
+  assert.deepEqual(readQuota(),before);assert.equal(t.ai.length,0);assert.equal(t.web.length,0);
+});
+
+test("7.4: endast bekräftade utloggningar, aktuell session och minnen bevaras",async()=>{
+  const t=await setup();
+  await t.send({action:"memory_save",content:"Enzo är mitt projekt"});
+  const login=await t.send({action:"login",username:"Twitchkungen009",password:"test-losenord-12"});
+  assert.equal(login.status,200);assert.notEqual(login.token,t.currentToken());
+  const before=await t.send({action:"security_panel_status"});assert.equal(before.session.activeSessions,2);
+  assert.equal((await t.send({action:"security_panel_revoke_others",confirm:"true"})).status,400);
+  assert.equal((await t.sendAs(login.token,{action:"check_session"})).status,200);
+  const r=await t.send({action:"security_panel_revoke_others",confirm:true,userId:99});
+  assert.equal(r.status,200);assert.equal(r.revoked,1);assert.equal(r.session.activeSessions,1);
+  assert.equal(r.session.expiresAt,before.session.expiresAt);
+  assert.equal((await t.sendAs(login.token,{action:"check_session"})).status,401);
+  assert.equal((await t.sendAs(login.token,{action:"security_panel_revoke_others",confirm:true})).status,401);
+  assert.equal((await t.send({action:"check_session"})).status,200);
+  assert.equal((await t.send({action:"security_panel_revoke_others",confirm:true})).revoked,0);
+  assert.equal((await t.send({action:"memory_list"})).memories.length,1);
+  assert.equal(t.ai.length,0);assert.equal(t.web.length,0);
+});
+
+test("7.4: andra konton, utgångna sessioner och okända anrop",async()=>{
+  const t=await setup(),now=Math.floor(Date.now()/1000),otherToken="another-test-token";
+  const hash=s=>Buffer.from(s).toString("base64url");
+  const otherHash=hash(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(otherToken)));
+  const otherId=Number(t.db.prepare("INSERT INTO users(username,password_hash,password_salt) VALUES(?,?,?)").run("another-account","testhash","testsalt").lastInsertRowid);
+  const id=t.db.prepare("SELECT id FROM users WHERE username='Twitchkungen009'").get().id;
+  t.db.prepare("INSERT INTO sessions(user_id,token_hash,expires_at) VALUES(?,?,?)").run(otherId,otherHash,now+3600);
+  t.db.prepare("INSERT INTO sessions(user_id,token_hash,expires_at) VALUES(?,?,?)").run(id,"expired-test",now-1);
+  assert.equal((await t.sendAs(otherToken,{action:"security_panel_status"})).status,400);
+  assert.equal((await t.send({action:"security_panel_unknown"})).status,400);
+  const r=await t.send({action:"security_panel_revoke_others",confirm:true});
+  assert.equal(r.revoked,0);assert.equal(r.session.activeSessions,1);
+  assert.equal(t.db.prepare("SELECT COUNT(*) n FROM sessions WHERE user_id=?").get(otherId).n,1);
+  t.logout();
+  assert.equal((await t.send({action:"security_panel_status"})).status,401);
+  assert.equal((await t.send({action:"security_panel_revoke_others",confirm:true})).status,401);
+  assert.equal(t.ai.length,0);assert.equal(t.web.length,0);
+});
+
+test("7.4 frontend: uttryckligt godkännande, sessionsspärr och rensning",()=>{
+  const html=read("index.html");
+  assert.match(html,/id="navSecurity" aria-controls="securityPanel"/);
+  assert.match(html,/if\(!confirm\("Logga ut alla andra aktiva sessioner/);
+  assert.match(html,/revoke\?\{confirm:true\}:\{\}/);
+  assert.match(html,/epoch===securityEpoch&&!!token&&token===getToken\(\)/);
+  assert.match(html,/resetSecurityOnLogout\(\);/);
+});
+
+// 7.5: kör den exakta inställningskoden i isolerad, simulerad webbläsarmiljö.
+function preferenceHarness({raw=null,readError=false,writeError=false,initialToken="session"}={}){
+  const html=read("index.html");
+  const elements=Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],{value:"",checked:false,disabled:false,dataset:{},textContent:"",events:{},addEventListener(k,f){this.events[k]=f;}}]));
+  const $=id=>{assert.ok(elements[id],id);return elements[id];};
+  const root={dataset:{}},writes=[],key="enzo_display_preferences_v1";
+  let token=initialToken;
+  const localStorage={
+    getItem(k){assert.equal(k,key);if(readError)throw Error("read blocked");return raw;},
+    setItem(k,v){assert.equal(k,key);if(writeError)throw Error("write blocked");writes.push(v);raw=v;}
+  };
+  return import("node:vm").then(({createContext,runInContext})=>{
+    const context=createContext({$,document:{documentElement:root},localStorage,getToken:()=>token,selectView(){}});
+    const start=html.indexOf("    const PREF_KEY="),end=html.indexOf("    function showChat(",start);
+    assert.ok(start>=0&&end>start);runInContext(html.slice(start,end),context);
+    return {$,root,writes,run:s=>runInContext(s,context),raw:()=>raw,logout:()=>{token="";}};
+  });
+}
+
+test("7.5: standarder och tangentbord, inklusive Shift+Enter och IME",async()=>{
+  const h=await preferenceHarness();
+  h.run("openPreferences()");
+  assert.equal(h.$("prefTextSize").value,"normal");
+  assert.equal(h.$("prefMotion").checked,true);assert.equal(h.$("prefTiming").checked,true);
+  assert.equal(h.$("prefEnter").checked,true);assert.equal(h.$("prefSave").disabled,true);
+  assert.equal(h.run('preferenceKeyShouldSend({key:"Enter"})'),true);
+  assert.equal(h.run('preferenceKeyShouldSend({key:"Enter",shiftKey:true})'),false);
+  assert.equal(h.run('preferenceKeyShouldSend({key:"Enter",isComposing:true})'),false);
+  assert.equal(h.run('preferenceKeyShouldSend({key:"Enter",keyCode:229})'),false);
+  assert.equal(h.run('preferenceKeyShouldSend({key:"a"})'),false);
+  assert.equal(h.writes.length,0);
+});
+
+test("7.5: endast uttrycklig sparning, omstart och återställning",async()=>{
+  const h=await preferenceHarness();
+  h.run("openPreferences()");
+  h.$("prefTextSize").value="large";h.$("prefMotion").checked=false;
+  h.$("prefTiming").checked=false;h.$("prefEnter").checked=false;
+  h.$("prefTextSize").events.change();
+  assert.equal(h.$("prefPreview").dataset.size,"large");assert.equal(h.root.dataset.enzoTextSize,"normal");
+  assert.equal(h.writes.length,0);assert.equal(h.$("prefSave").disabled,false);
+  h.$("prefSave").events.click();
+  assert.deepEqual(JSON.parse(h.raw()),{textSize:"large",motion:false,enter:false,timing:false});
+  assert.equal(h.root.dataset.enzoTextSize,"large");
+  assert.equal(h.root.dataset.enzoMotion,"off");assert.equal(h.root.dataset.enzoTiming,"off");
+  assert.equal(h.run('preferenceKeyShouldSend({key:"Enter"})'),false);
+  assert.match(h.$("preferencesFeedback").textContent,/sparade/);
+  const reopened=await preferenceHarness({raw:h.raw()});
+  reopened.run("openPreferences()");
+  assert.equal(reopened.$("prefTextSize").value,"large");
+  assert.equal(reopened.$("prefEnter").checked,false);
+  reopened.$("prefReset").events.click();
+  assert.equal(reopened.root.dataset.enzoTextSize,"large");assert.equal(reopened.writes.length,0);
+  reopened.$("prefSave").events.click();
+  assert.equal(reopened.root.dataset.enzoTextSize,"normal");assert.equal(reopened.root.dataset.enzoTiming,"on");
+});
+
+test("7.5: okända fält och ogiltiga värden påverkar inte inställningarna",async()=>{
+  const h=await preferenceHarness({raw:JSON.stringify({textSize:"url(javascript:bad)",motion:"false",enter:1,timing:null,token:"never-store",quota:1000})});
+  h.run("openPreferences()");
+  assert.equal(h.root.dataset.enzoTextSize,"normal");
+  assert.equal(h.root.dataset.enzoMotion,"on");assert.equal(h.root.dataset.enzoTiming,"on");
+  h.$("prefTextSize").value="xlarge";h.run("savePreferences()");
+  assert.deepEqual(JSON.parse(h.raw()),{textSize:"xlarge",motion:true,enter:true,timing:true});
+  assert.deepEqual(Object.keys(JSON.parse(h.raw())).sort(),["enter","motion","textSize","timing"]);
+});
+
+test("7.5: lagringsfel ger korrekt besked och utloggad kan inte spara",async()=>{
+  const h=await preferenceHarness({writeError:true});
+  h.run("openPreferences()");
+  h.$("prefTextSize").value="large";h.run("savePreferences()");
+  assert.equal(h.root.dataset.enzoTextSize,"normal");
+  assert.match(h.$("preferencesFeedback").textContent,/kunde inte sparas/);
+  assert.equal(h.writes.length,0);
+  const malformed=await preferenceHarness({raw:"{malformed"});
+  malformed.run("openPreferences()");
+  assert.equal(malformed.$("preferencesFeedback").dataset.kind,"error");
+  assert.equal(malformed.$("prefSave").disabled,false);
+  malformed.run("savePreferences()");
+  assert.equal(malformed.$("preferencesFeedback").dataset.kind,"success");
+  const denied=await preferenceHarness({readError:true});
+  denied.run("openPreferences()");
+  assert.equal(denied.root.dataset.enzoTextSize,"normal");
+  const loggedOut=await preferenceHarness();
+  loggedOut.logout();loggedOut.$("prefTextSize").value="large";loggedOut.run("savePreferences()");
+  assert.equal(loggedOut.writes.length,0);
+});
+
+test("7.5: inställningspanelen kopplas till chatten utan serveranrop",()=>{
+  const html=read("index.html");
+  assert.match(html,/id="navSettings" aria-controls="preferencesPanel"/);
+  assert.match(html,/preferencesPanel.hidden = view !== "settings"/);
+  assert.match(html,/if \(preferenceKeyShouldSend\(event\)\)/);
+  assert.match(html,/timing.className = "muted response-timing"/);
+  assert.match(html,/html\[data-enzo-timing=off\] .response-timing/);
+  assert.match(html,/prefers-reduced-motion: reduce/);
+  const block=html.slice(html.indexOf("    const PREF_KEY="),html.indexOf("    function showChat("));
+  assert.doesNotMatch(block,/apiRequest|fetch\(|sessionStorage|setToken\(/);
+});
+
+
+
