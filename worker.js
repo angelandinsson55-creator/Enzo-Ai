@@ -2642,6 +2642,39 @@ function isDirectTextTask(message) {
     && message.length <= 4000;
 }
 
+// Fas 6.2.1: avgränsade, fristående kunskapsfrågor om tidlösa skolbegrepp.
+// Matcha hela frågan: tillägg om aktuella fakta, jämförelser, praktiska råd,
+// källor eller flera ämnen faller tillbaka på den ordinarie planeraren.
+const DIRECT_KNOWLEDGE_TOPICS = [
+  "fotosyntes(?:en)?", "cellandning(?:en)?", "ekosystem(?:et)?",
+  "näringskedj(?:a|an|or)", "kolcykel(?:n)?", "vattnets kretslopp",
+  "gravitation(?:en)?", "tyngdkraft(?:en)?", "tröghet(?:en)?",
+  "newtons (?:första|andra|tredje) lag", "friktion(?:en)?",
+  "atom(?:en|er|er?na)?", "molekyl(?:en|er|erna)?", "periodiska systemet",
+  "kemisk(?:a)? reaktion(?:en|er|erna)?", "elektrisk ström",
+  "ljusets brytning", "ljudvåg(?:en|or|orna)?", "magneter?", "magnetism(?:en)?",
+  "pytagoras sats", "bråk(?:tal)?", "procent(?:räkning)?", "primtal",
+  "logaritm(?:en|er|erna)?", "algebra", "derivata(?:n)?",
+  "demokrati(?:n)?", "parlamentarism(?:en)?", "maktdelning(?:en)?",
+  "upplysning(?:en)?", "renässans(?:en)?", "reformation(?:en)?",
+  "konformitet(?:en)?", "kognitiva scheman", "perception(?:en)?",
+  "substantiv", "verb", "adjektiv", "adverb", "metafor(?:en|er|erna)?",
+  "liknelse(?:n|r)?", "allitteration(?:en)?", "språksociologi"
+].join("|");
+const DIRECT_KNOWLEDGE_QUESTION = new RegExp(
+  "^(?:(?:förklara|beskriv)(?: (?:hur|vad))?|vad (?:är|betyder)|hur fungerar) " +
+  "(?:" + DIRECT_KNOWLEDGE_TOPICS + ")" +
+  "(?: (?:fungerar|är|innebär))?" +
+  "(?: (?:kort(?:fattat)?|enkelt|tydligt|på enkel svenska|på gymnasienivå|för en gymnasieelev|med (?:ett|två|tre|fyra|fem|[1-5])(?: tydliga| enkla| konkreta)? exempel|med exempel)){0,3}" +
+  "[\\s.!?]*$", "iu"
+);
+
+function isDirectKnowledgeTask(message) {
+  return message.length <= 240 &&
+    !SECRET.test(message) && !SENSITIVE.test(message) &&
+    DIRECT_KNOWLEDGE_QUESTION.test(message.replace(/\s+/g, " ").trim());
+}
+
 async function handleChat(body, env, user, metrics) {
   if (typeof body.message !== "string" || !body.message.trim()) {
     return { error: "Meddelandet är tomt." };
@@ -2739,9 +2772,12 @@ async function handleChat(body, env, user, metrics) {
   };
 
   const multiStepSearch = /jämför|skillnad|beräkna|räkna|procent|officiell|källkritik|granska|källor|både|\boch\b/i.test(message);
-  const directText = !thinkHard && !forceRefresh && !documentText && !wantsFile &&
-    !budgetQuestion && !explicitQuery && isDirectTextTask(message);
-  if (!budgetQuestion && !greeting.test(message) && !directText && !(explicitQuery && !thinkHard && message.length < 150 && !multiStepSearch)) {
+  const mayAnswerDirectly = !thinkHard && !forceRefresh && !documentText && !wantsFile &&
+    !budgetQuestion && !explicitQuery;
+  const directText = mayAnswerDirectly && isDirectTextTask(message);
+  const directKnowledge = mayAnswerDirectly && isDirectKnowledgeTask(message);
+  metrics.directKnowledge = directKnowledge;
+  if (!budgetQuestion && !greeting.test(message) && !directText && !directKnowledge && !(explicitQuery && !thinkHard && message.length < 150 && !multiStepSearch)) {
     const planStart = Date.now();
     metrics.aiCalls++;
     plan = await makePlan(message, earlier, Boolean(documentText), env);
@@ -3249,7 +3285,7 @@ export default {
       }
 
       // Endast tidsvärden, arbetsläge och antal AI-anrop; inga meddelanden eller minnen.
-      const metrics = { mode: "standard", aiCalls: 0, directText: false,
+      const metrics = { mode: "standard", aiCalls: 0, directText: false, directKnowledge: false,
         planningMs: 0, researchMs: 0, answerMs: 0, reviewMs: 0 };
       const result = await handleChat(body, env, user, metrics);
       return json({ ...result, performance: { ...metrics, totalMs: Date.now() - requestStarted } },
@@ -3264,4 +3300,3 @@ export default {
     }
   }
 };
-
