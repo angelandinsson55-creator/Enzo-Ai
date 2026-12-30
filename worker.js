@@ -310,6 +310,48 @@ async function logoutAccount(request, env) {
   return { success: true };
 }
 
+// Fas 7.4: ägaren kan se inloggningsstatus och återkalla andra
+// sessioner. Inga tokens, tokenhashar, salts, lösenord eller IP-adresser
+// returneras till panelen. Inga AI- eller researchanrop.
+async function securitySessionStatus(env,userId,tokenHash){
+  const now=Math.floor(Date.now()/1000);
+  const row=await env.DB.prepare(`SELECT COUNT(*) AS active,
+    MAX(CASE WHEN token_hash=? THEN expires_at ELSE NULL END) AS current_expiry
+    FROM sessions WHERE user_id=? AND expires_at>?`).bind(tokenHash,userId,now).first();
+  const active=Number(row?.active||0),expiry=Number(row?.current_expiry||0);
+  if(!Number.isSafeInteger(expiry)||expiry<=now||expiry>8640000000000||!Number.isSafeInteger(active)||active<1)
+    return null;
+  return {activeSessions:active,otherSessions:Math.max(0,active-1),expiresAt:expiry,checkedAt:now};
+}
+async function securityPanelAction(body,request,env,user){
+  if(user.username!==OWNER_USERNAME||!Number.isSafeInteger(user.id)||user.id<1)return {error:"Åtkomst nekad."};
+  if(!["security_panel_status","security_panel_revoke_others"].includes(body.action))return {error:"Okänd säkerhetsåtgärd."};
+  const token=getBearerToken(request);
+  if(!token)return {error:"Du behöver logga in igen."};
+  const tokenHash=await sha256(token);
+  const before=await securitySessionStatus(env,user.id,tokenHash);
+  if(!before)return {error:"Du behöver logga in igen."};
+  let revoked=null;
+  if(body.action==="security_panel_revoke_others"){
+    if(body.confirm!==true)return {error:"Utloggning av andra sessioner måste bekräftas."};
+    const now=Math.floor(Date.now()/1000);
+    // Skydda även mot att den aktuella sessionen återkallas mellan
+    // autentiseringen och skrivningen. Bara det autentiserade kontot berörs.
+    const result=await env.DB.prepare(`DELETE FROM sessions
+      WHERE user_id=? AND token_hash<>? AND expires_at>?
+      AND EXISTS(SELECT 1 FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?)`)
+      .bind(user.id,tokenHash,now,user.id,tokenHash,now).run();
+    revoked=Number(result?.meta?.changes);
+    if(!Number.isSafeInteger(revoked)||revoked<0)return {error:"Ändringen kunde inte bekräftas. Läs in sessionsstatus igen."};
+  }
+  const session=revoked===null?before:await securitySessionStatus(env,user.id,tokenHash);
+  if(!session)return {error:"Din session har ändrats. Du behöver logga in igen."};
+  return {success:true,session,...(revoked===null?{}:{revoked}),
+    protection:{sessionSeconds:SESSION_SECONDS,maxSessions:MAX_SESSIONS,passwordIterations:PASSWORD_ITERATIONS,
+      passwordAlgorithm:"PBKDF2-SHA-256",authWindowSeconds:AUTH_WINDOW_SECONDS,authMaxPerIp:AUTH_MAX_PER_IP,
+      authMaxGlobal:AUTH_MAX_GLOBAL,allowedBrowserOrigin:ALLOWED_ORIGIN,agentMaxPerDay:AGENT_MAX_PER_DAY}};
+}
+
 function categorizeMemory(value) {
   const text = value.toLowerCase();
 
@@ -3971,7 +4013,8 @@ export default {
       const isProjectAction = typeof body.action==="string"&&body.action.startsWith("project_");
       const isTaskPanelRead=["task_panel_list","task_panel_detail","task_panel_quota","task_panel_project_context",...TASK_MANAGE_ACTIONS].includes(body.action);
       const isResearchPanel=typeof body.action==="string"&&body.action.startsWith("research_panel_");
-      const panel = isFileAction || isChatLibraryAction || isProjectAction || isTaskPanelRead || isResearchPanel || /^(calendar_(list|save|delete)|memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
+      const isSecurityPanel=typeof body.action==="string"&&body.action.startsWith("security_panel_");
+      const panel = isFileAction || isChatLibraryAction || isProjectAction || isTaskPanelRead || isResearchPanel || isSecurityPanel || /^(calendar_(list|save|delete)|memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
 
       if (panel
         ? !(await allow(env, "panel:minute", 60, 60))
@@ -3981,6 +4024,10 @@ export default {
         return json({ error: "Gränsen för antal meddelanden är nådd. Försök senare." }, 429, request);
       }
 
+      if(isSecurityPanel){
+        const result=await securityPanelAction(body,request,env,user);
+        return json(result,result.error?(result.error.includes("logga in")?401:400):200,request);
+      }
       if(isResearchPanel){
         const result=await researchPanelRead(body,env,user);
         return json(result,result.error?400:200,request);
