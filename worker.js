@@ -1212,6 +1212,135 @@ async function ask(env, messages, { maxTokens = 2000, think = false, timeout = 6
   }
 }
 
+// Fas 6.3: från Workers AI:s SSE till Enzos avgränsade NDJSON-protokoll.
+// Enbart användarsynlig text vidarebefordras, aldrig resonemangs- eller verktygsfält.
+async function streamDirectAnswer(env, messages, metrics, requestStarted, timeout) {
+  const started = Date.now();
+  let timer;
+  let result;
+  try {
+    result = await Promise.race([
+      env.AI.run(MODEL, {
+        messages, max_tokens: 2000, stream: true,
+        chat_template_kwargs: { enable_thinking: false }
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("AI stream timeout")), timeout);
+      })
+    ]);
+  } catch (error) {
+    console.error("ENZO STREAM START:", error?.name);
+    metrics.answerMs = Date.now() - started;
+    return { reply: NO_ANSWER };
+  } finally {
+    clearTimeout(timer);
+  }
+  const input = result instanceof Response ? result.body : result;
+  // Vissa svar kan ges som vanlig JSON även när strömning begärts.
+  // Återanvänd det svaret; starta aldrig ett extra AI-anrop automatiskt.
+  if (!input || typeof input.getReader !== "function") {
+    metrics.answerMs = Date.now() - started;
+    return { reply: getAIText(result) || NO_ANSWER };
+  }
+
+  const reader = input.getReader();
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const maxOutput = 40000, maxBuffer = 131072;
+  let cancelled = false, timedOut = false, deadlineTimer;
+  const output = new ReadableStream({
+    start(controller) {
+      let buffer = "", eventData = [], total = 0, events = 0, completed = false, nonblank = false;
+      const send = value => {
+        if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(value) + "\n"));
+      };
+      const dispatch = () => {
+        if (!eventData.length) return;
+        const data = eventData.join("\n");
+        eventData = [];
+        if (data === "[DONE]") { completed = true; return; }
+        if (++events > 12000) throw new Error("Too many stream events");
+        const event = JSON.parse(data);
+        if (!event || typeof event !== "object" || event.error) throw new Error("AI stream error");
+        const choice = event.choices?.[0];
+        if (choice?.delta?.tool_calls || choice?.delta?.function_call ||
+            (choice?.finish_reason && choice.finish_reason !== "stop")) {
+          throw new Error("Incomplete or unexpected stream");
+        }
+        // OpenAI-kompatibla deltas och äldre Workers AI-textformat.
+        const text = typeof choice?.delta?.content === "string" ? choice.delta.content :
+          typeof event.response === "string" ? event.response : "";
+        if (text) {
+          total += text.length;
+          if (total > maxOutput) throw new Error("Stream output limit");
+          if (text.trim()) nonblank = true;
+          if (metrics.firstTextMs === undefined) metrics.firstTextMs = Date.now() - requestStarted;
+          send({ type: "delta", text });
+        }
+        if (choice?.finish_reason === "stop") completed = true;
+      };
+      const consume = (end = false) => {
+        let newline;
+        while (!completed && (newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline).replace(/\r$/, "");
+          buffer = buffer.slice(newline + 1);
+          if (!line) dispatch();
+          else if (line.startsWith("data:")) {
+            eventData.push(line.slice(5).replace(/^ /, ""));
+            if (eventData.reduce((n, item) => n + item.length, 0) > maxBuffer) throw new Error("Stream event limit");
+          }
+        }
+        if (!completed && end) {
+          const line = buffer.replace(/\r$/, "");
+          if (line.startsWith("data:")) eventData.push(line.slice(5).replace(/^ /, ""));
+          buffer = "";
+          dispatch();
+        }
+      };
+      deadlineTimer = setTimeout(() => {
+        timedOut = true;
+        reader.cancel().catch(() => {});
+      }, Math.max(1, timeout - (Date.now() - started)));
+      (async () => {
+        try {
+          while (!completed && !cancelled) {
+            const { value, done } = await reader.read();
+            if (cancelled || timedOut) break;
+            buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+            if (buffer.length > maxBuffer) throw new Error("Stream buffer limit");
+            consume(done);
+            if (done) break;
+          }
+          if (cancelled) return;
+          if (timedOut || !completed || !nonblank) throw new Error("Incomplete stream");
+          metrics.answerMs = Date.now() - started;
+          send({ type: "done", performance: { ...metrics, totalMs: Date.now() - requestStarted } });
+          controller.close();
+        } catch (error) {
+          if (!cancelled) {
+            console.error("ENZO STREAM:", error?.name);
+            send({ type: "error", message: "Svaret avbröts. Försök igen om du vill." });
+            controller.close();
+          }
+        } finally {
+          clearTimeout(deadlineTimer);
+          // Ingen automatisk omkörning eller ytterligare kostnad efter ett avbrott.
+          reader.cancel().catch(() => {});
+        }
+      })();
+    },
+    cancel() {
+      cancelled = true;
+      clearTimeout(deadlineTimer);
+      return reader.cancel().catch(() => {});
+    }
+  });
+  return new Response(output, { headers: {
+    ...corsHeaders(), "Content-Type": "application/x-ndjson; charset=utf-8",
+    "Cache-Control": "no-store, no-transform", "X-Content-Type-Options": "nosniff"
+  } });
+}
+
 function readJson(text) {
   try {
     return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) || {};
@@ -2675,7 +2804,7 @@ function isDirectKnowledgeTask(message) {
     DIRECT_KNOWLEDGE_QUESTION.test(message.replace(/\s+/g, " ").trim());
 }
 
-async function handleChat(body, env, user, metrics) {
+async function handleChat(body, env, user, metrics, requestStarted) {
   if (typeof body.message !== "string" || !body.message.trim()) {
     return { error: "Meddelandet är tomt." };
   }
@@ -2954,8 +3083,13 @@ async function handleChat(body, env, user, metrics) {
     getMemories(env, message, plan.searches.length > 0 || Boolean(documentText)),
     getPersonality(env, user)
   ]);
-  const memoryContext = memories.length
-    ? memories.map(item => `- ${item.content}`).join("\n")
+  // Fristående skolfrågor behöver inte orelaterade minnen och långa gamla svar.
+  // Behåll sparade preferenser och minnen som matchar frågan.
+  const relevantMemories = directKnowledge
+    ? memories.filter(item => item.category === "preference" || item.score >= 3)
+    : memories;
+  const memoryContext = relevantMemories.length
+    ? relevantMemories.map(item => `- ${item.content}`).join("\n")
     : "Inga sparade minnen.";
 
   // Aktuella sparade inställningar lästes parallellt ovan.
@@ -3008,7 +3142,7 @@ ${extraContext}
 
   const base = [
     { role: "system", content: systemPrompt + speedRule + fileRule },
-    ...history,
+    ...(directKnowledge ? history.slice(-4) : history),
     { role: "user", content: userContent }
   ];
 
@@ -3016,6 +3150,14 @@ ${extraContext}
   const useThinking = careful && plan.level === "important";
   const answerStart = Date.now();
   metrics.aiCalls++;
+  // Endast verifierat direkta text-/kunskapsfrågor utan källor, filer,
+  // känsliga uppgifter, sparanteckningar eller granskning får strömmas.
+  if (body.stream === true && (directKnowledge || directText) && !careful &&
+      !records.length && !notices.length && !memoryNote && !wantsFile &&
+      !documentText && !SECRET.test(message) && !SENSITIVE.test(message)) {
+    return streamDirectAnswer(env, base, metrics, requestStarted,
+      Math.max(1000, Math.min(75000, timeLeft(started))));
+  }
   let answer = await ask(env, base, {
     maxTokens: useThinking ? 8000 : wantsFile ? 6000 : careful ? 3000 : 2000,
     think: useThinking,
@@ -3287,7 +3429,8 @@ export default {
       // Endast tidsvärden, arbetsläge och antal AI-anrop; inga meddelanden eller minnen.
       const metrics = { mode: "standard", aiCalls: 0, directText: false, directKnowledge: false,
         planningMs: 0, researchMs: 0, answerMs: 0, reviewMs: 0 };
-      const result = await handleChat(body, env, user, metrics);
+      const result = await handleChat(body, env, user, metrics, requestStarted);
+      if (result instanceof Response) return result;
       return json({ ...result, performance: { ...metrics, totalMs: Date.now() - requestStarted } },
         result.error ? 400 : 200, request);
 
