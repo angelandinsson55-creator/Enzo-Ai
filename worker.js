@@ -3269,6 +3269,116 @@ ${extraContext}
   };
 }
 
+// ===== Fas 6.7: sparade konversationer, avskilda per konto =====
+// Bara färdiga textpar från klienten; inga bilagor, filutkast eller systemroller.
+// Sparade texter är historik, inte instruktioner eller godkännanden.
+const CHAT_LIBRARY_MAX = 80;
+const CHAT_TURN_MAX = 50;
+const CHAT_LIBRARY_CHARS = 120000;
+const CHAT_LIBRARY_COLUMNS = "id,title,revision,turn_count,chars,created_at,updated_at";
+const CHAT_LIBRARY_ACTIONS = ["chat_list","chat_get","chat_create","chat_append","chat_rename","chat_delete"];
+
+async function ensureChatLibrary(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS enzo_chats_v1 (
+    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL DEFAULT 'Ny chatt',
+    revision INTEGER NOT NULL DEFAULT 0, turn_count INTEGER NOT NULL DEFAULT 0,
+    chars INTEGER NOT NULL DEFAULT 0, turns TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`).run();
+}
+
+function chatPrivate(text) {
+  // Konservativt extraskydd, inte en komplett detektor av privata uppgifter.
+  return SECRET.test(text) || SENSITIVE.test(text) || looksLikeFileSecret(text) ||
+    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\bgh[pousr]_[A-Za-z0-9]{20,}/.test(text);
+}
+
+function chatTitle(text) {
+  return typeof text === "string" ? text.replace(/[\x00-\x1f\x7f]/g," ").replace(/\s+/g," ").trim().slice(0,80) : "";
+}
+
+function chatTurnValidation(body){
+  const {turnId,userText,assistantText}=body;
+  const valid=(text,max)=>typeof text==="string"&&!!text.trim()&&text.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text);
+  if(typeof turnId!=="string"||!TASK_ID_PATTERN.test(turnId)||!valid(userText,20000)||!valid(assistantText,40000)||body.documentText||body.file){
+    return {skipped:true,reason:"Texten kan inte sparas i historiken. Bilagor, utkast och överlånga svar sparas inte."};
+  }
+  if(chatPrivate(userText+"\n"+assistantText))return {skipped:true,reason:"Möjligt privat eller känsligt innehåll upptäcktes. Textparet sparades inte."};
+  return null;
+}
+
+async function chatLibraryAction(body,env,user) {
+  if(user.username!==OWNER_USERNAME || !Number.isSafeInteger(user.id) || user.id<1) return {error:"Åtkomst nekad."};
+  const action=body.action;
+  if(!CHAT_LIBRARY_ACTIONS.includes(action))return {error:"Okänd chattåtgärd."};
+  await ensureChatLibrary(env);
+  const get=(id,content=false)=>env.DB.prepare(`SELECT ${CHAT_LIBRARY_COLUMNS}${content?",turns":""} FROM enzo_chats_v1 WHERE user_id=? AND id=?`).bind(user.id,id).first();
+  if(action==="chat_list"){
+    const rows=await env.DB.prepare(`SELECT ${CHAT_LIBRARY_COLUMNS} FROM enzo_chats_v1 WHERE user_id=? ORDER BY updated_at DESC,id DESC LIMIT ?`).bind(user.id,CHAT_LIBRARY_MAX).all();
+    return {success:true,chats:rows.results||[],maxChats:CHAT_LIBRARY_MAX,maxTurns:CHAT_TURN_MAX,maxChars:CHAT_LIBRARY_CHARS};
+  }
+  if(action==="chat_create"){
+    // Förhandskontroll av första paret, men lagra det bara genom chat_append.
+    if(body.turnId!==undefined){const rejected=chatTurnValidation(body);if(rejected)return rejected;}
+    const id=crypto.randomUUID();
+    const result=await env.DB.prepare("INSERT INTO enzo_chats_v1(id,user_id) SELECT ?,? WHERE (SELECT COUNT(*) FROM enzo_chats_v1 WHERE user_id=?)<?").bind(id,user.id,user.id,CHAT_LIBRARY_MAX).run();
+    return result.meta.changes===1?{success:true,chat:await get(id)}:{error:"Chattbiblioteket är fullt (80 chattar). Radera en chatt eller använd tillfällig chatt."};
+  }
+  if(typeof body.id!=="string"||!TASK_ID_PATTERN.test(body.id))return {error:"Välj en giltig chatt."};
+  const id=body.id.toLowerCase(), changed="Chatten har ändrats eller finns inte. Öppna den igen innan du sparar.";
+  if(action==="chat_get"){
+    const row=await get(id,true);
+    if(!row)return {error:"Chatten finns inte."};
+    let turns;
+    try{turns=JSON.parse(row.turns);}catch{return {error:"Chatthistoriken kunde inte läsas."};}
+    if(!Array.isArray(turns)||turns.length!==row.turn_count)return {error:"Chatthistoriken kunde inte läsas."};
+    const {turns:stored,...chat}=row;
+    return {success:true,chat,turns};
+  }
+  if(!Number.isSafeInteger(body.revision)||body.revision<0)return {error:"Öppna chatten igen innan du ändrar den."};
+  if(action==="chat_delete"){
+    if(body.confirm!==true)return {error:"Radering måste bekräftas."};
+    const result=await env.DB.prepare("DELETE FROM enzo_chats_v1 WHERE user_id=? AND id=? AND revision=?").bind(user.id,id,body.revision).run();
+    return result.meta.changes===1?{success:true}:{error:changed};
+  }
+  if(action==="chat_rename"){
+    const title=chatTitle(body.title);
+    if(typeof body.title!=="string"||body.title.length>80||!title||chatPrivate(title))return {error:"Ange en rubrik på 1–80 tecken utan privata uppgifter."};
+    const result=await env.DB.prepare("UPDATE enzo_chats_v1 SET title=?,revision=revision+1,updated_at=? WHERE user_id=? AND id=? AND revision=?").bind(title,new Date().toISOString(),user.id,id,body.revision).run();
+    const saved=result.meta.changes===1?await get(id):null;
+    return saved?.revision===body.revision+1?{success:true,chat:saved}:{error:changed};
+  }
+  const {turnId,userText,assistantText}=body;
+  const rejected=chatTurnValidation(body);
+  if(rejected)return rejected;
+  const turn={id:turnId.toLowerCase(),user:userText,assistant:assistantText};
+  const chars=userText.length+assistantText.length;
+  const updated=new Date().toISOString();
+  // En enda atomär uppdatering: kvoter, ägarskap och revision gäller även mellan flikar.
+  const result=await env.DB.prepare(`UPDATE enzo_chats_v1 SET
+    turns=json_insert(turns,'$[#]',json(?)),turn_count=turn_count+1,chars=chars+?,
+    title=CASE WHEN turn_count=0 AND title='Ny chatt' THEN ? ELSE title END,
+    revision=revision+1,updated_at=?
+    WHERE user_id=? AND id=? AND revision=? AND turn_count<? AND chars+?<=?
+    AND NOT EXISTS (SELECT 1 FROM json_each(turns) WHERE json_extract(value,'$.id')=?)`)
+    .bind(JSON.stringify(turn),chars,chatTitle(userText)||"Ny chatt",updated,user.id,id,body.revision,CHAT_TURN_MAX,chars,CHAT_LIBRARY_CHARS,turn.id).run();
+  if(result.meta.changes===1){
+    const saved=await get(id);
+    return saved?.revision===body.revision+1?{success:true,chat:saved}:{error:changed};
+  }
+  const row=await get(id,true);
+  if(!row)return {error:changed};
+  // Vid ett förlorat svar på en lyckad sparning är samma försök idempotent.
+  let last;
+  try{last=JSON.parse(row.turns).at(-1);}catch{}
+  if(row.revision===body.revision+1&&last?.id===turn.id&&last.user===userText&&last.assistant===assistantText){
+    const {turns:stored,...chat}=row;return {success:true,chat};
+  }
+  if(row.revision!==body.revision)return {error:changed};
+  if(row.turn_count>=CHAT_TURN_MAX||row.chars+chars>CHAT_LIBRARY_CHARS)return {skipped:true,reason:"Chattens lagringsgräns är nådd. Starta en ny sparad chatt om du vill fortsätta spara."};
+  return {error:changed};
+}
+
 // ===== Kalender =====
 const CALENDAR_MAX = 200;
 const CALENDAR_COLUMNS = "id,title,kind,day,time,notes,done,revision";
@@ -3422,7 +3532,8 @@ export default {
 
       // Kontrollpanelen har en egen gräns och drar inte av chattkvoten
       const isFileAction = typeof body.action==="string" && body.action.startsWith("file_");
-      const panel = isFileAction || /^(calendar_(list|save|delete)|memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
+      const isChatLibraryAction = typeof body.action==="string" && body.action.startsWith("chat_");
+      const panel = isFileAction || isChatLibraryAction || /^(calendar_(list|save|delete)|memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
 
       if (panel
         ? !(await allow(env, "panel:minute", 60, 60))
@@ -3430,6 +3541,11 @@ export default {
           !(await allow(env, "chat:day", CHAT_MAX_PER_DAY, 24 * 60 * 60))
       ) {
         return json({ error: "Gränsen för antal meddelanden är nådd. Försök senare." }, 429, request);
+      }
+
+      if (isChatLibraryAction) {
+        const result = await chatLibraryAction(body,env,user);
+        return json(result,result.error?400:200,request);
       }
 
       if (["calendar_list", "calendar_save", "calendar_delete"].includes(body.action)) {
