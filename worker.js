@@ -763,10 +763,27 @@ async function cacheRead(env, cache, kind, query, url = "") {
   } catch { cache.error = true; return null; }
 }
 
+// Fas 7.3: en läsbar sökfras lagras endast när den klarar integritetskontrollen.
+// Metadata läggs till utan att ändra äldre cachesvar (array respektive objekt).
+function safeResearchLabel(value){
+  if(typeof value!=="string")return "";
+  const text=cleanText(value,MAX_QUERY_CHARS);
+  return text&&!SECRET.test(text)&&!SENSITIVE.test(text)&&!projectPrivate(text)&&!/@|https?:\/\//i.test(text)?text:"";
+}
+function cacheWithResearchMetadata(kind,query,data){
+  const news=kind==="search"&&query.startsWith("news:");
+  const label=safeResearchLabel(news?query.slice(5):query);
+  const meta={...(label?{query:label}:{}),...(news?{news:true}:{})};
+  if(kind==="search"&&Array.isArray(data)&&data.length)return [{...data[0],_enzoResearch:meta},...data.slice(1)];
+  if(kind==="page"&&data&&typeof data==="object"&&!Array.isArray(data))return {...data,_enzoResearch:meta};
+  return data;
+}
 async function cacheWrite(env, cache, kind, query, url, data, at) {
   if (!cache.enabled) return;
   try {
-    const payload = JSON.stringify(data);
+    // Behåll det gamla formatet även vid återgång till en tidigare Worker-version.
+    let payload = JSON.stringify(cacheWithResearchMetadata(kind,query,data));
+    if(payload.length>RESEARCH_CACHE_MAX_CHARS)payload=JSON.stringify(data);
     if (payload.length > RESEARCH_CACHE_MAX_CHARS) return;
     const key = await researchKey(kind, query, url);
     const stamp = Math.floor(Date.parse(at) / 1000);
@@ -1032,6 +1049,92 @@ async function budgetStatus(env, started) {
     `Firecrawls rapporterade saldo: ${balance === null ? "kunde inte kontrolleras" : balance + " krediter"}.\n` +
     `Skyddad reserv: ${CREDIT_RESERVE} krediter, plus ${BUDGET_DAY_MAX} i säkerhetsmarginal.\n` +
     `Tidigare förbrukning före budgetuppdateringen ingår inte i Enzos lokala räknare.`;
+}
+
+// Läs endast befintligt D1-underlag. Ingen AI, Firecrawl, ny sökning eller kreditanvändning.
+const RESEARCH_PANEL_PAGE=40;
+const RESEARCH_PANEL_ACTIONS=["research_panel_list","research_panel_detail"];
+const RESEARCH_KEY_PATTERN=/^[A-Za-z0-9_-]{43}$/;
+function researchPanelLink(raw){
+  const url=publicSourceUrl(raw);
+  if(!url)return null;
+  let decoded,path;
+  try{decoded=decodeURIComponent(url.search);path=decodeURIComponent(url.pathname);}catch{return {host:url.hostname,url:null};}
+  const linkSafe=url.protocol==="https:"&&
+    !/(^|\.)(nip\.io|sslip\.io|localtest\.me)$/.test(url.hostname)&&
+    !/token|key|auth|session|passw|action|delete|@/i.test(decoded)&&!projectPrivate(decoded)&&!projectPrivate(path)&&
+    !/(?:^|\/)(?:login|logout|signin|signout|account|delete|register|admin|api)(?:\/|$)/i.test(path);
+  return {host:url.hostname,url:linkSafe?url.href:null};
+}
+function researchPanelSource(item){
+  const link=researchPanelLink(item?.url);
+  if(!link)return null;
+  return {...link,title:sanitizeWeb(cleanText(item.title,180))||link.host,
+    snippet:sanitizeWeb(cleanText(item.description||item.snippet,650)),
+    date:cleanText(item.date||item.publishedDate||item.publishedTime,80)};
+}
+function readResearchEntry(row,now,detail=false){
+  if(!row||!RESEARCH_KEY_PATTERN.test(row.cache_key)||!["search","page"].includes(row.kind)||
+     !Number.isSafeInteger(row.fetched_at)||row.fetched_at<0||row.fetched_at>8640000000000||
+     typeof row.payload!=="string"||row.payload.length>RESEARCH_CACHE_MAX_CHARS)return null;
+  let data;
+  try{data=JSON.parse(row.payload);}catch{return null;}
+  const base={key:row.cache_key,kind:row.kind,fetchedAt:row.fetched_at,
+    fresh:row.fetched_at<=now&&row.fetched_at>now-(row.kind==="search"?SEARCH_CACHE_TTL:PAGE_CACHE_TTL)};
+  if(row.kind==="search"){
+    if(!Array.isArray(data))return null;
+    const sources=data.slice(0,5).map(researchPanelSource).filter(Boolean);
+    if(!sources.length)return null;
+    const meta=data[0]?._enzoResearch;
+    const query=safeResearchLabel(meta?.query);
+    return {...base,query,news:meta?.news===true,title:query||sources[0].title,
+      sourceCount:sources.length,host:sources[0].host,...(detail?{sources}:{})};
+  }
+  if(!data||typeof data!=="object"||Array.isArray(data)||typeof data.page!=="string"||!data.page.trim()||data.page.length>MAX_PAGE_CHARS)return null;
+  const source=researchPanelSource({url:data.url,date:data.pageDate});
+  if(!source)return null;
+  const query=safeResearchLabel(data._enzoResearch?.query);
+  const excerpt=sanitizeWeb(data.page);
+  return {...base,query,title:query||source.host,host:source.host,sourceCount:1,
+    ...(detail?{sources:[source],excerpt,truncated:data.truncated===true}:{})};
+}
+async function researchPanelBudget(env,now){
+  await ensureCreditLedger(env);
+  const limits=budgetLimits(env), totals=await creditTotals(env);
+  const counts=await env.DB.prepare("SELECT bucket,COUNT(*) n FROM rate_limits WHERE bucket IN ('search:day','scrape:day') AND created_at>? AND created_at<=? GROUP BY bucket").bind(now-86400,now).all();
+  const used=bucket=>Number(counts.results?.find(r=>r.bucket===bucket)?.n||0);
+  const meter=(used,limit)=>({used,limit,remaining:Math.max(0,limit-used)});
+  return {day:meter(totals.day,limits.day),period:meter(totals.period,limits.period),
+    searches:meter(used("search:day"),SEARCH_MAX_PER_DAY),pages:meter(used("scrape:day"),SCRAPE_MAX_PER_DAY),
+    externalBalanceChecked:false,protectedReserve:CREDIT_RESERVE,safetyMargin:BUDGET_DAY_MAX};
+}
+async function researchPanelRead(body,env,user){
+  if(user.username!==OWNER_USERNAME)return {error:"Åtkomst nekad."};
+  if(!RESEARCH_PANEL_ACTIONS.includes(body.action))return {error:"Okänd researchåtgärd."};
+  await ensureResearchCache(env);
+  const now=Math.floor(Date.now()/1000);
+  if(body.action==="research_panel_detail"){
+    if(typeof body.key!=="string"||!RESEARCH_KEY_PATTERN.test(body.key)||!Number.isSafeInteger(body.fetchedAt)||body.fetchedAt<0)
+      return {error:"Välj en sparad researchpost."};
+    const row=await env.DB.prepare("SELECT cache_key,kind,fetched_at,payload FROM research_cache_v1 WHERE cache_key=? AND fetched_at=?").bind(body.key,body.fetchedAt).first();
+    const entry=readResearchEntry(row,now,true);
+    return entry?{success:true,entry}:{error:"Underlaget har ändrats, försvunnit eller är ogiltigt. Uppdatera listan."};
+  }
+  const kind=body.kind??"all",term=body.term??"",cursor=body.cursor??null;
+  if(!["all","search","page"].includes(kind)||typeof term!=="string"||term.length>120||
+     /[\x00-\x1f\x7f]/.test(term)||cursor!==null&&(!cursor||typeof cursor!=="object"||Array.isArray(cursor)||
+       typeof cursor.key!=="string"||!RESEARCH_KEY_PATTERN.test(cursor.key)||!Number.isSafeInteger(cursor.fetchedAt)||cursor.fetchedAt<0))
+    return {error:"Ogiltigt filter eller sidmarkör."};
+  const filters=["kind IN ('search','page')","length(cache_key)=43","cache_key NOT GLOB '*[^A-Za-z0-9_-]*'","typeof(fetched_at)='integer'","fetched_at>=0","fetched_at<=8640000000000"],args=[];
+  if(kind!=="all"){filters.push("kind=?");args.push(kind);}
+  if(term.trim()){filters.push("instr(replace(replace(replace(lower(payload),'Å','å'),'Ä','ä'),'Ö','ö'),?)>0");args.push(term.trim().toLocaleLowerCase("sv-SE"));}
+  if(cursor){filters.push("(fetched_at<? OR (fetched_at=? AND cache_key>?))");args.push(cursor.fetchedAt,cursor.fetchedAt,cursor.key);}
+  const rows=(await env.DB.prepare(`SELECT cache_key,kind,fetched_at,payload FROM research_cache_v1 WHERE ${filters.join(" AND ")} ORDER BY fetched_at DESC,cache_key ASC LIMIT ?`).bind(...args,RESEARCH_PANEL_PAGE+1).all()).results||[];
+  const page=rows.slice(0,RESEARCH_PANEL_PAGE),last=page.at(-1),entries=page.map(r=>readResearchEntry(r,now)).filter(Boolean);
+  const stats=(await env.DB.prepare(`SELECT kind,COUNT(*) total,SUM(CASE WHEN fetched_at<=? AND fetched_at>CASE WHEN kind='search' THEN ? ELSE ? END THEN 1 ELSE 0 END) fresh FROM research_cache_v1 WHERE kind IN ('search','page') GROUP BY kind`).bind(now,now-SEARCH_CACHE_TTL,now-PAGE_CACHE_TTL).all()).results||[];
+  const counts=kind=>{const r=stats.find(s=>s.kind===kind);return {total:Number(r?.total||0),fresh:Number(r?.fresh||0)};};
+  return {success:true,entries,nextCursor:rows.length>RESEARCH_PANEL_PAGE?{key:last.cache_key,fetchedAt:last.fetched_at}:null,
+    skipped:page.length-entries.length,counts:{search:counts("search"),page:counts("page")},budget:await researchPanelBudget(env,now),checkedAt:now};
 }
 
 async function scrapeRecord(record, env, started, budget, cache) {
@@ -3867,7 +3970,8 @@ export default {
       const isChatLibraryAction = typeof body.action==="string" && body.action.startsWith("chat_");
       const isProjectAction = typeof body.action==="string"&&body.action.startsWith("project_");
       const isTaskPanelRead=["task_panel_list","task_panel_detail","task_panel_quota","task_panel_project_context",...TASK_MANAGE_ACTIONS].includes(body.action);
-      const panel = isFileAction || isChatLibraryAction || isProjectAction || isTaskPanelRead || /^(calendar_(list|save|delete)|memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
+      const isResearchPanel=typeof body.action==="string"&&body.action.startsWith("research_panel_");
+      const panel = isFileAction || isChatLibraryAction || isProjectAction || isTaskPanelRead || isResearchPanel || /^(calendar_(list|save|delete)|memory_(list|save|delete|auto)|(get|set)_personality)$/.test(body.action);
 
       if (panel
         ? !(await allow(env, "panel:minute", 60, 60))
@@ -3877,6 +3981,10 @@ export default {
         return json({ error: "Gränsen för antal meddelanden är nådd. Försök senare." }, 429, request);
       }
 
+      if(isResearchPanel){
+        const result=await researchPanelRead(body,env,user);
+        return json(result,result.error?400:200,request);
+      }
       if(isTaskPanelRead){
         const result=await taskPanelRead(body,env,user);
         return json(result,result.error?400:200,request);
@@ -3959,6 +4067,3 @@ export default {
     }
   }
 };
-
-
-
