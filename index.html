@@ -732,6 +732,7 @@
     let documentName = "";
     let readingFile = false;
     let sending = false;
+    let activeChatController = null;
     // Samtalsminne: finns bara i den här fliken och töms vid utloggning eller omladdning
     let chatHistory = [];
 
@@ -744,7 +745,54 @@
       return sessionStorage.getItem("enzo_session");
     }
 
-    async function apiRequest(body, useAuth = false) {
+    // Enzo-strömmar innehåller enbart textdeltan och en slutmarkör.
+    // Ingen avbruten deltext hamnar i samtalsminnet eller filbiblioteket.
+    async function readChatStream(response, options) {
+      if (!response.body) throw new Error("Strömmen kunde inte öppnas.");
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let buffer = "", text = "", finished = false, performanceInfo;
+      const consume = line => {
+        if (!line.trim()) return;
+        if (finished) throw new Error("Oväntad data efter slutet.");
+        const event = JSON.parse(line);
+        if (event.type === "delta" && typeof event.text === "string") {
+          text += event.text;
+          if (text.length > 40000) throw new Error("Svaret blev för långt.");
+          if (!options.active()) throw new Error("Sessionen avslutades.");
+          options.onText(text);
+        } else if (event.type === "done") {
+          if (!text.trim()) throw new Error("Enzo gav inget svar.");
+          finished = true;
+          performanceInfo = event.performance;
+        } else if (event.type === "error") {
+          throw new Error(typeof event.message === "string" ? event.message : "Svaret avbröts.");
+        } else throw new Error("Oväntat strömsvar.");
+      };
+      try {
+        while (!finished) {
+          if (!options.active()) throw new Error("Sessionen avslutades.");
+          const { value, done } = await reader.read();
+          if (!options.active()) throw new Error("Sessionen avslutades.");
+          buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+          if (buffer.length > 131072) throw new Error("Strömsvaret blev för stort.");
+          let newline;
+          while ((newline = buffer.indexOf("\n")) !== -1) {
+            consume(buffer.slice(0, newline));
+            buffer = buffer.slice(newline + 1);
+          }
+          if (done) {
+            if (buffer.trim()) consume(buffer);
+            break;
+          }
+        }
+        if (!finished) throw new Error("Svaret avbröts innan det blev klart.");
+        return { reply: text, performance: performanceInfo };
+      } finally {
+        reader.cancel().catch(() => {});
+      }
+    }
+
+    async function apiRequest(body, useAuth = false, streamOptions = null) {
       const headers = {
         "Content-Type": "application/json"
       };
@@ -756,9 +804,14 @@
       const response = await fetch(API_URL, {
         method: "POST",
         headers,
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        ...(streamOptions ? { signal: streamOptions.signal } : {})
       });
 
+      if (response.ok && streamOptions &&
+          (response.headers.get("content-type") || "").includes("application/x-ndjson")) {
+        return readChatStream(response, streamOptions);
+      }
       const data = await response.json();
 
       if (!response.ok) {
@@ -1436,6 +1489,8 @@
     }
 
     function showLogin() {
+      activeChatController?.abort();
+      activeChatController = null;
       sessionStorage.removeItem("enzo_session");
       resetFilesOnLogout();
       resetCalendarOnLogout();
@@ -1569,6 +1624,7 @@
     });
 
     logoutButton.addEventListener("click", async () => {
+      activeChatController?.abort();
       try {
         await apiRequest({ action: "logout" }, true);
       } catch {
@@ -1580,7 +1636,7 @@
       location.reload();
     });
 
-    function addMessage(text, sender, saveable = false) {
+    function addMessage(text, sender, saveable = false, pending = false) {
       const wrapper = document.createElement("div");
       wrapper.className = "message " + sender;
 
@@ -1606,7 +1662,7 @@
       wrapper.appendChild(label);
       wrapper.appendChild(content);
 
-      if (sender !== "user") {
+      if (sender !== "user" && !pending) {
         const copyButton = document.createElement("button");
         copyButton.className = "copy-button";
         copyButton.textContent = "Kopiera svar";
@@ -1763,18 +1819,31 @@
       sendButton.disabled = true;
       sendButton.textContent = "Vänta...";
 
-      const loading = addMessage(
-        "Enzo arbetar...",
-        "assistant"
-      );
+      const loading = addMessage("Enzo arbetar...", "assistant", false, true);
+      const controller = new AbortController();
+      activeChatController = controller;
+      const started = performance.now();
+      let streamedText = "", firstTextAt = null;
 
       try {
         const result = await apiRequest({
           message,
           documentText,
           history: chatHistory,
-          previousAnswer: lastExportable.slice(0, FILE_MAX_CHARS + 1)
-        }, true);
+          previousAnswer: lastExportable.slice(0, FILE_MAX_CHARS + 1),
+          stream: true
+        }, true, {
+          signal: controller.signal,
+          active: chatActive,
+          onText(text) {
+            if (!chatActive()) return;
+            if (firstTextAt === null) firstTextAt = performance.now();
+            streamedText = text;
+            loading.children[1].textContent = text;
+            sendButton.textContent = "Svarar...";
+            messages.scrollTop = messages.scrollHeight;
+          }
+        });
 
         if(!chatActive())return;
         chatHistory.push(
@@ -1792,6 +1861,14 @@
           !file && typeof result.reply === "string" && !!result.reply.trim()
         );
         if (file) addFileButtons(bubble, file);
+        if (firstTextAt !== null) {
+          const timing = document.createElement("div");
+          timing.className = "muted";
+          const seconds = ms => (ms / 1000).toFixed(1).replace(".", ",") + " s";
+          timing.textContent = "Första text: " + seconds(firstTextAt - started) +
+            " · Hela svaret: " + seconds(performance.now() - started);
+          bubble.appendChild(timing);
+        }
         lastExportable = file ? file.content : (result.reply || "");
 
         documentText = "";
@@ -1802,13 +1879,23 @@
 
       } catch (error) {
         if(!chatActive())return;
-        loading.remove();
-        addMessage(error.message, "assistant");
+        if (error.name === "AbortError") {
+          loading.remove();
+          return;
+        }
+        if (streamedText) {
+          loading.children[1].textContent = streamedText +
+            "\n\n⚠️ Avbrutet svar – inte sparat i samtalshistoriken. " + error.message;
+        } else {
+          loading.remove();
+          addMessage(error.message, "assistant");
+        }
 
         if (error.message.includes("logga in")) {
           showLogin();
         }
       } finally {
+        if (activeChatController === controller) activeChatController = null;
         if(chatActive()){
           sending = false;
           $("removeAttachment").disabled=false;
