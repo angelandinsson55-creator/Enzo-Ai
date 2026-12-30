@@ -1330,5 +1330,85 @@ test("7.2 frontend: förhandsvisning, godkänd version, uteblivet godkännande o
   assert.match(html,/resetTasksOnLogout\(\)[\s\S]*?clearTaskContext\(\)/);
 });
 
-
-
+const researchInsert=(t,key,kind,at,value)=>t.db.prepare("INSERT INTO research_cache_v1(cache_key,kind,fetched_at,payload) VALUES(?,?,?,?)").run(key,kind,at,typeof value==="string"?value:JSON.stringify(value));
+test("7.3: läs gamla sökunderlag och sidutdrag, rätt ålder och källdata utan AI eller webbanrop",async()=>{
+  const t=await setup(),now=Math.floor(Date.now()/1000),a="a".repeat(43),b="b".repeat(43);
+  researchInsert(t,a,"search",now-60,[{url:"https://nyheter.se/2026/12/28/a",title:"Äldre källformat",snippet:"Sparat sökutdrag",date:"2026-12-28"}]);
+  researchInsert(t,b,"page",now-90000,{url:"https://nyheter.se/2026/12/28/a",page:"Sparad artikeltext",pageDate:"2026-12-28",truncated:true});
+  const list=await t.send({action:"research_panel_list"});assert.equal(list.success,true);
+  assert.deepEqual(list.counts,{search:{total:1,fresh:1},page:{total:1,fresh:0}});
+  assert.equal(list.entries[0].query,"");assert.equal(list.entries[0].title,"Äldre källformat");assert.equal(list.entries[1].fresh,false);
+  assert.equal("sources" in list.entries[0],false);assert.equal("excerpt" in list.entries[1],false);
+  const old=await t.send({action:"research_panel_detail",key:b,fetchedAt:now-90000});
+  assert.equal(old.entry.excerpt,"Sparad artikeltext");assert.equal(old.entry.truncated,true);assert.equal(old.entry.sources[0].date,"2026-12-28");
+  assert.equal((await t.send({action:"research_panel_detail",key:a,fetchedAt:now-61})).status,400);
+  const filter=await t.send({action:"research_panel_list",kind:"search",term:"äldre"});
+  assert.equal(filter.entries.length,1);assert.equal(filter.entries[0].key,a);
+  assert.equal(t.ai.length,0);assert.equal(t.web.length,0);
+});
+test("7.3: nya sökningar får läsbar metadata och befintlig cache återanvänds i samma format",async()=>{
+  const t=await setup({plan:research("svenska skolor"),url:ARTICLE,answer:"En uppgift [K1]"});
+  await t.send({message:"Ta reda på svenska skolor"});
+  const list=await t.send({action:"research_panel_list"});
+  const search=list.entries.find(e=>e.kind==="search"),page=list.entries.find(e=>e.kind==="page");
+  assert.ok(search);assert.equal(search.query,"svenska skolor");assert.ok(page);assert.equal(page.query,"svenska skolor");
+  const rawSearch=JSON.parse(t.db.prepare("SELECT payload FROM research_cache_v1 WHERE kind='search'").get().payload);
+  assert.ok(Array.isArray(rawSearch));assert.equal(rawSearch[0]._enzoResearch.query,"svenska skolor");
+  assert.equal(typeof rawSearch[0].title,"string");
+  const before=t.web.length;
+  await t.send({message:"Ta reda på svenska skolor"});
+  assert.equal(t.web.length,before);
+  const d=await t.send({action:"research_panel_detail",key:search.key,fetchedAt:search.fetchedAt});
+  assert.equal(d.entry.sources[0].url,ARTICLE);
+});
+test("7.3: uppdragskvot, chattkvot, sökplatser och kreditbudget förbrukas inte när panelen läses",async()=>{
+  const t=await setup(),now=Math.floor(Date.now()/1000);
+  for(let i=0;i<25;i++)t.db.prepare("INSERT INTO rate_limits(bucket,created_at) VALUES(?,?)").run("agent:day",now);
+  t.db.prepare("INSERT INTO rate_limits(bucket,created_at) VALUES(?,?)").run("search:day",now);
+  t.db.prepare("INSERT INTO rate_limits(bucket,created_at) VALUES(?,?)").run("scrape:day",now);
+  t.db.prepare("INSERT INTO rate_limits(bucket,created_at) VALUES(?,?)").run("chat:day",now);
+  t.db.prepare("INSERT INTO research_credit_reservations(created_at,credits,kind) VALUES(?,?,?)").run(now,4,"search");
+  t.db.prepare("INSERT INTO research_credit_reservations(created_at,credits,kind) VALUES(?,?,?)").run(now-90000,6,"scrape");
+  const read=()=>t.db.prepare("SELECT bucket,COUNT(*) n FROM rate_limits WHERE bucket<>'panel:minute' GROUP BY bucket ORDER BY bucket").all();
+  const before=read();
+  const r=await t.send({action:"research_panel_list"});
+  assert.deepEqual(r.budget.day,{used:4,limit:30,remaining:26});assert.deepEqual(r.budget.period,{used:10,limit:900,remaining:890});
+  assert.equal(r.budget.externalBalanceChecked,false);assert.equal(r.budget.searches.remaining,29);assert.equal(r.budget.pages.remaining,5);
+  assert.deepEqual(read(),before);assert.equal(t.ai.length,0);assert.equal(t.web.length,0);
+  assert.equal(t.db.prepare("SELECT COUNT(*) n FROM research_credit_reservations").get().n,2);
+});
+test("7.3: stabil sidindelning, filter och trasiga poster",async()=>{
+  const t=await setup(),now=Math.floor(Date.now()/1000);
+  const ids=[];for(let i=0;i<45;i++){const key=i.toString(16).padStart(43,"0");ids.push(key);researchInsert(t,key,"search",now,[{url:"https://nyheter.se/a",title:"Sökresultat "+i}]);}
+  researchInsert(t,"f".repeat(43),"search",now-1,"{trasig");
+  const a=await t.send({action:"research_panel_list"});assert.equal(a.entries.length,40);assert.ok(a.nextCursor);
+  const b=await t.send({action:"research_panel_list",cursor:a.nextCursor});assert.equal(b.entries.length,5);assert.equal(b.skipped,1);assert.equal(b.nextCursor,null);
+  assert.deepEqual([...a.entries,...b.entries].map(e=>e.key),ids);
+  assert.equal((await t.send({action:"research_panel_list",kind:"page"})).entries.length,0);
+  assert.equal((await t.send({action:"research_panel_list",cursor:{key:"bad",fetchedAt:now}})).status,400);
+});
+test("7.3: blockerade länkar och känslig metadata blir inte klickbara eller synliga som sökfras",async()=>{
+  const t=await setup(),now=Math.floor(Date.now()/1000),key="a".repeat(43);
+  researchInsert(t,key,"search",now,[{url:"https://nyheter.se/a?token=secret",title:"Sparad rubrik",_enzoResearch:{query:"lösenord: HemligKod123"}},{url:"javascript:alert(1)",title:"skadlig"},{url:"https://nyheter.se/logout",title:"Logga ut"}]);
+  const d=await t.send({action:"research_panel_detail",key,fetchedAt:now});
+  assert.equal(d.entry.query,"");assert.equal(d.entry.sources.length,2);
+  assert.ok(d.entry.sources.every(s=>s.url===null));assert.doesNotMatch(JSON.stringify(d),/HemligKod123|token=secret|javascript:/);
+  assert.equal(t.web.length,0);
+});
+test("7.3: panelens anrop är privata och okända anrop får inte nå AI",async()=>{
+  const t=await setup();
+  assert.equal((await t.send({action:"research_panel_unknown"})).status,400);
+  t.logout();
+  assert.equal((await t.send({action:"research_panel_list"})).status,401);
+  assert.equal((await t.send({action:"research_panel_detail",key:"f".repeat(43),fetchedAt:0})).status,401);
+  assert.equal(t.ai.length,0);assert.equal(t.web.length,0);
+});
+test("7.3 frontend: endast läsning av research, textbaserad rendering och sessionsspärr",()=>{
+  const html=read("index.html");
+  assert.match(html,/id="navResearch" aria-controls="researchPanel"/);
+  assert.match(html,/action:"research_panel_list"/);assert.match(html,/action:"research_panel_detail"/);
+  assert.match(html,/researchNode\("div",area,entry.excerpt,"research-excerpt"\)/);
+  assert.match(html,/el.textContent=value/);
+  assert.match(html,/epoch===researchEpoch&&!!token&&token===getToken\(\)/);
+  assert.match(html,/resetResearchOnLogout\(\);/);
+});
