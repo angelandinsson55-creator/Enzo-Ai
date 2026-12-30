@@ -475,6 +475,19 @@
       .sidebar-heading, .sidebar hr, .nav-button:disabled, .sidebar .muted { display: none; }
       .nav-button { width: auto; margin: 0; }
     }
+    /* Fas 6.7: sparad chatthistorik */
+    .chat-bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; margin-bottom:8px; }
+    .chat-bar h2 { font-size:17px; color:#e0c9ff; margin:0; overflow-wrap:anywhere; }
+    .chat-bar .muted { font-size:12px; }
+    .chat-actions { display:flex; gap:7px; flex-wrap:wrap; align-items:center; }
+    .chat-actions .secondary { padding:8px 11px; font-size:13px; }
+    #chatHistoryPanel { border:1px solid #413064; background:#101020; border-radius:10px; padding:9px 12px; margin-bottom:8px; }
+    #chatHistoryPanel summary { color:#d3baff; font-size:13px; cursor:pointer; }
+    #chatHistoryPanel .chat-actions { margin-top:10px; }
+    #chatSelect { min-width:0; flex:1 1 200px; max-width:100%; padding:8px; color:#e9e9ff; background:#16172c; border:1px solid #544178; border-radius:6px; }
+    #chatSaveStatus { color:#b9b8d5; font-size:12px; min-height:1em; margin:6px 0; overflow-wrap:anywhere; }
+    #chatSaveStatus:empty { display:none; }
+    #chatRetry { margin-bottom:8px; }
     /* Fas 6.0 – filbibliotek, bevarar kontrollpanelens tema */
     #filesPanel { max-width: 1060px; }
     .file-grid { display:grid; grid-template-columns:minmax(0, .9fr) minmax(0, 1.4fr); gap:18px; margin-top:20px; }
@@ -606,6 +619,26 @@
       </nav>
       <div class="workspace-content">
     <section id="chatPanel">
+      <div class="chat-bar">
+        <div><h2 id="chatTitle">Ny chatt</h2><span id="chatMode" class="muted">Sparas efter första svaret</span></div>
+        <div class="chat-actions">
+          <button type="button" class="secondary" id="chatNew">+ Ny chatt</button>
+          <button type="button" class="secondary" id="chatTemporary">Tillfällig chatt</button>
+        </div>
+      </div>
+      <details id="chatHistoryPanel">
+        <summary>Sparade chattar <span class="muted" id="chatCount"></span></summary>
+        <div class="chat-actions">
+          <select id="chatSelect" aria-label="Sparade konversationer"><option value="">Inga sparade chattar</option></select>
+          <button type="button" class="secondary" id="chatOpen">Öppna</button>
+          <button type="button" class="secondary" id="chatReload">Läs in</button>
+          <button type="button" class="secondary" id="chatRename">Byt rubrik</button>
+          <button type="button" class="secondary" id="chatDelete">Radera öppen chatt</button>
+        </div>
+        <p class="muted">Färdiga textsvar sparas i din kontoskyddade databas. Använd tillfällig chatt för privat innehåll; skyddet kan missa känslig text. Bilagor och filutkast sparas inte här. Tillfällig chatt och radering gäller bara chatthistoriken, inte Minnen, Filer, verktyg eller säkerhetskopior.</p>
+      </details>
+      <p id="chatSaveStatus" role="status" aria-live="polite"></p>
+      <button type="button" class="secondary" id="chatRetry" hidden>Försök spara igen</button>
       <div class="enzo-core" aria-hidden="true"></div>
 
       <div id="messages">
@@ -804,7 +837,7 @@
     let readingFile = false;
     let sending = false;
     let activeChatController = null;
-    // Samtalsminne: finns bara i den här fliken och töms vid utloggning eller omladdning
+    // Aktiv kontext: högst 12 meddelanden. Sparade chattar laddas separat.
     let chatHistory = [];
 
     if (window.pdfjsLib) {
@@ -876,7 +909,8 @@
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        ...(streamOptions ? { signal: streamOptions.signal } : {})
+        ...(streamOptions ? { signal: streamOptions.signal } :
+          typeof body.action==="string"&&body.action.startsWith("chat_") ? {signal:AbortSignal.timeout(20000)} : {})
       });
 
       if (response.ok && streamOptions &&
@@ -1260,7 +1294,7 @@
     }
     function attachSavedFile() {
       if($("fileAttach").disabled || !fileCurrent || !getToken())return;
-      if(readingFile || sending) {fileStatusMessage("Vänta tills chatten är klar.","error");return;}
+      if(readingFile || sending || chatLibraryBusy || pendingTurn) {fileStatusMessage("Vänta tills chatten är klar.","error");return;}
       if(documentText && !confirm("Ersätta dokumentet som redan är bifogat till chatten?"))return;
       const f=fileCurrent;
       documentText=f.content;documentName=f.name+"."+f.format;
@@ -1550,6 +1584,156 @@
     resetPersonality.addEventListener("click", () => persistPersonality(true));
     reloadPersonality.addEventListener("click", () => loadPersonality(true));
 
+    // Sparade chattar har egna historiker. Tillfällig text finns bara i fliken.
+    let savedChats=[], currentChat=null, chatTemporary=false, pendingTurn=null;
+    let chatLibraryBusy=false, historyEpoch=0, localTurnCount=0;
+    function historyStatus(text){ $("chatSaveStatus").textContent=text; }
+    function historyActive(epoch,token){return epoch===historyEpoch&&!!token&&token===getToken();}
+    function updateChatLibraryControls(){
+      const busy=chatLibraryBusy||sending||readingFile||!getToken();
+      for(const id of ["chatNew","chatTemporary","chatOpen","chatReload","chatSelect"])$(id).disabled=busy;
+      $("chatRename").disabled=busy||!currentChat||!!pendingTurn;
+      $("chatDelete").disabled=busy||!currentChat||!!pendingTurn;
+      $("chatRetry").hidden=!pendingTurn;
+      $("chatRetry").disabled=busy;
+      sendButton.disabled=busy||!!pendingTurn;
+      fileInput.disabled=busy||!!pendingTurn;
+      $("chatTitle").textContent=chatTemporary?"Tillfällig chatt":currentChat?.title||"Ny chatt";
+      $("chatMode").textContent=chatTemporary?"Ingen chatthistorik":currentChat?"Sparad chatt":"Sparas efter första svaret";
+    }
+    function renderChatList(){
+      const select=$("chatSelect"), previous=select.value;
+      select.replaceChildren();
+      const empty=document.createElement("option");empty.value="";empty.textContent=savedChats.length?"Välj en sparad chatt":"Inga sparade chattar";select.append(empty);
+      for(const chat of savedChats){
+        const option=document.createElement("option");
+        option.value=chat.id;option.textContent=chat.title+" · "+chat.turn_count+" svar";select.append(option);
+      }
+      const selected=currentChat?.id||previous;
+      select.value=savedChats.some(c=>c.id===selected)?selected:"";
+      $("chatCount").textContent=savedChats.length+" / 80 chattar";
+    }
+    function updateSavedChat(chat){
+      savedChats=[chat,...savedChats.filter(c=>c.id!==chat.id)];
+      renderChatList();updateChatLibraryControls();
+    }
+    function clearConversation(temporary=false){
+      currentChat=null;chatTemporary=temporary;pendingTurn=null;localTurnCount=0;
+      chatHistory=[];lastExportable="";
+      documentText="";documentName="";fileInput.value="";fileStatus.textContent="";
+      $("removeAttachment").hidden=true;messageInput.value="";
+      messages.replaceChildren();addMessage("Hej! Jag är Enzo. Vad vill du arbeta med?","assistant");
+      $("chatSelect").value="";
+      historyStatus(temporary?"Tillfällig chatt – meddelanden sparas inte i chattbiblioteket.":"");
+      updateChatLibraryControls();
+    }
+    function resetChatLibraryOnLogout(){
+      historyEpoch++;chatLibraryBusy=false;savedChats=[];currentChat=null;
+      chatTemporary=false;pendingTurn=null;localTurnCount=0;
+      $("chatSelect").replaceChildren();$("chatCount").textContent="";
+      $("chatTitle").textContent="Ny chatt";$("chatMode").textContent="";historyStatus("");
+      messageInput.value="";
+      updateChatLibraryControls();
+    }
+    function maySwitchChat(){
+      if(chatLibraryBusy||sending||readingFile||!getToken())return false;
+      if(pendingTurn||chatTemporary&&localTurnCount||messageInput.value.trim()||documentName||documentText){
+        return confirm("Du har text eller svar som inte sparats i chattbiblioteket. Fortsätta och lämna dem?");
+      }
+      return true;
+    }
+    async function runChatLibrary(work){
+      if(chatLibraryBusy||sending||readingFile||!getToken())return;
+      const epoch=historyEpoch,token=getToken(),active=()=>historyActive(epoch,token);
+      chatLibraryBusy=true;updateChatLibraryControls();
+      try{await work(active);}
+      catch(error){if(active()){historyStatus(error.message);if(error.message.includes("logga in"))showLogin();}}
+      finally{if(active()){chatLibraryBusy=false;updateChatLibraryControls();}}
+    }
+    async function loadSavedChats(){
+      return runChatLibrary(async active=>{
+        const result=await apiRequest({action:"chat_list"},true);
+        if(!active())return;
+        if(!Array.isArray(result.chats))throw new Error("Chatthistorik stöds inte av servern ännu.");
+        savedChats=result.chats;renderChatList();
+        if(!pendingTurn)historyStatus(chatTemporary?"Tillfällig chatt – sparas inte.":"");
+      });
+    }
+    function rememberTurn(userText,assistantText){
+      chatHistory.push({role:"user",content:userText.slice(0,4000)},{role:"assistant",content:assistantText.slice(0,4000)});
+      chatHistory=chatHistory.slice(-12);
+    }
+    async function openSavedChat(){
+      const id=$("chatSelect").value;
+      if(!id||!maySwitchChat())return;
+      await runChatLibrary(async active=>{
+        const result=await apiRequest({action:"chat_get",id},true);
+        if(!active())return;
+        if(!result.chat||result.chat.id!==id||!Array.isArray(result.turns)||
+          !result.turns.every(t=>typeof t.user==="string"&&typeof t.assistant==="string"))throw new Error("Chatten kunde inte läsas.");
+        clearConversation(false);currentChat=result.chat;
+        if(result.turns.length)messages.replaceChildren();
+        for(const turn of result.turns){
+          addMessage(turn.user,"user");addMessage(turn.assistant,"assistant",true);
+          rememberTurn(turn.user,turn.assistant);lastExportable=turn.assistant;
+        }
+        localTurnCount=result.turns.length;
+        updateSavedChat(currentChat);historyStatus("Chatten är öppnad.");
+      });
+    }
+    function unsavedContinuation(reason){
+      currentChat=null;chatTemporary=true;pendingTurn=null;
+      historyStatus(reason+" Fortsättningen är tillfällig; tidigare sparade chattar är oförändrade.");
+      updateChatLibraryControls();
+    }
+    async function savePendingTurn(active){
+      if(!pendingTurn||chatTemporary||!active())return;
+      try{
+        if(!currentChat){
+          const created=await apiRequest({action:"chat_create",...pendingTurn},true);
+          if(!active())return;
+          if(created.skipped){unsavedContinuation(created.reason||"Texten sparades inte.");return;}
+          if(!created.chat||typeof created.chat.id!=="string")throw new Error("Chatt kunde inte skapas.");
+          currentChat=created.chat;updateSavedChat(currentChat);
+        }
+        const result=await apiRequest({action:"chat_append",id:currentChat.id,revision:currentChat.revision,...pendingTurn},true);
+        if(!active())return;
+        if(result.skipped){unsavedContinuation(result.reason||"Texten sparades inte.");return;}
+        if(!result.chat||result.chat.id!==currentChat.id)throw new Error("Sparningen kunde inte bekräftas.");
+        currentChat=result.chat;pendingTurn=null;updateSavedChat(currentChat);historyStatus("Sparad.");
+      }catch(error){
+        if(!active())return;
+        if(error.message.includes("logga in")){showLogin();return;}
+        historyStatus("Senaste svaret är inte bekräftat sparat. "+(error.name==="TimeoutError"?"Sparningen tog för lång tid.":error.message)+" Försök spara igen eller öppna en annan chatt.");
+        updateChatLibraryControls();
+      }
+    }
+    $("chatNew").addEventListener("click",()=>{if(maySwitchChat())clearConversation(false);});
+    $("chatTemporary").addEventListener("click",()=>{if(maySwitchChat())clearConversation(true);});
+    $("chatOpen").addEventListener("click",openSavedChat);
+    $("chatReload").addEventListener("click",loadSavedChats);
+    $("chatRetry").addEventListener("click",()=>runChatLibrary(savePendingTurn));
+    $("chatRename").addEventListener("click",()=>{
+      if(!currentChat||pendingTurn)return;
+      const title=prompt("Ny rubrik (högst 80 tecken):",currentChat.title);
+      if(title===null||!title.trim())return;
+      runChatLibrary(async active=>{
+        const r=await apiRequest({action:"chat_rename",id:currentChat.id,revision:currentChat.revision,title},true);
+        if(!active())return;
+        if(!r.chat)throw new Error("Rubriken kunde inte sparas.");
+        currentChat=r.chat;updateSavedChat(currentChat);historyStatus("Rubrik sparad.");
+      });
+    });
+    $("chatDelete").addEventListener("click",()=>{
+      if(!currentChat||pendingTurn||!confirm("Radera hela den sparade chatten? Detta går inte att ångra i Enzo."))return;
+      runChatLibrary(async active=>{
+        const id=currentChat.id;
+        await apiRequest({action:"chat_delete",id,revision:currentChat.revision,confirm:true},true);
+        if(!active())return;
+        savedChats=savedChats.filter(c=>c.id!==id);clearConversation(false);renderChatList();historyStatus("Chatten har raderats.");
+      });
+    });
+
     function showChat(username) {
       authPanel.style.display = "none";
       workspace.hidden = false;
@@ -1557,6 +1741,8 @@
       selectView("chat");
       logoutButton.style.display = "inline-block";
       statusText.textContent = username || OWNER_USERNAME;
+      clearConversation(false);
+      loadSavedChats();
     }
 
     function showLogin() {
@@ -1579,6 +1765,7 @@
       messages.replaceChildren();
       addMessage("Hej! Jag är Enzo. Vad vill du arbeta med?", "assistant");
       chatHistory = [];
+      resetChatLibraryOnLogout();
       personalityEpoch++;
       personalityLoaded = false;
       personalityBusy = false;
@@ -1695,6 +1882,7 @@
     });
 
     logoutButton.addEventListener("click", async () => {
+      if((sending||pendingTurn||chatTemporary&&localTurnCount)&&!confirm("Pågående eller osparad text kan försvinna. Logga ut ändå?"))return;
       activeChatController?.abort();
       try {
         await apiRequest({ action: "logout" }, true);
@@ -2022,13 +2210,14 @@
     }
 
     fileInput.addEventListener("change", async () => {
-      if (readingFile || sending) return;
+      if (readingFile || sending || chatLibraryBusy || pendingTurn) return;
 
       const file = fileInput.files[0];
       const readToken=getToken(),readEpoch=fileEpoch;
       const active=()=>readToken===getToken()&&readEpoch===fileEpoch;
 
       readingFile = true;
+      updateChatLibraryControls();
       $("removeAttachment").hidden=true;
       sendButton.disabled = true;
       fileInput.disabled = true;
@@ -2044,8 +2233,7 @@
       } finally {
         if(active()){
           readingFile = false;
-          sendButton.disabled = false;
-          fileInput.disabled = false;
+          updateChatLibraryControls();
         }
       }
     });
@@ -2059,11 +2247,13 @@
     async function sendMessage() {
       const message = messageInput.value.trim();
 
-      if (!message || readingFile || sending) return;
+      if (!message || readingFile || sending || chatLibraryBusy || pendingTurn || !getToken()) return;
 
       const chatToken=getToken(), chatEpoch=fileEpoch;
       const chatActive=()=>chatToken===getToken() && chatEpoch===fileEpoch;
       sending = true;
+      updateChatLibraryControls();
+      const hadAttachment=!!(documentName||documentText);
       $("removeAttachment").disabled=true;
       fileInput.disabled = true;
 
@@ -2110,11 +2300,8 @@
         });
 
         if(!chatActive())return;
-        chatHistory.push(
-          { role: "user", content: message.slice(0, 4000) },
-          { role: "assistant", content: (result.reply || "").slice(0, 4000) }
-        );
-        chatHistory = chatHistory.slice(-12);
+        rememberTurn(message,result.reply||"");
+        localTurnCount++;
 
         loading.remove();
 
@@ -2140,6 +2327,16 @@
         fileInput.value = "";
         fileStatus.textContent = "";
         $("removeAttachment").hidden=true;
+        if(!chatTemporary){
+          if(hadAttachment||file){
+            unsavedContinuation("Bilagor och filutkast lagras inte i chatthistoriken.");
+          }else if(typeof result.reply==="string"&&result.reply.trim()&&
+              !/^(?:Jag kunde inte skapa ett svar just nu\.|Tidsgränsen nåddes innan ett komplett svar)/.test(result.reply)){
+            pendingTurn={turnId:crypto.randomUUID(),userText:message,assistantText:result.reply};
+            historyStatus("Sparar svaret...");
+            await savePendingTurn(chatActive);
+          }
+        }
 
       } catch (error) {
         if(!chatActive())return;
@@ -2168,6 +2365,7 @@
           fileInput.disabled = false;
           sendButton.disabled = false;
           sendButton.textContent = "Skicka";
+          updateChatLibraryControls();
         }
       }
     }
