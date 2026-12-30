@@ -493,6 +493,10 @@
     .task-grid textarea { min-height:100px; resize:vertical; }
     .task-card { background:#151629; border:1px solid #3e3659; border-radius:14px; padding:16px; min-width:0; }
     .task-card + .task-card { margin-top:14px; }
+    .task-context-preview { border:1px solid #413064; background:#101322; border-radius:9px; padding:10px; margin:9px 0; overflow-wrap:anywhere; }
+    .task-context-preview p { white-space:pre-wrap; margin:5px 0 10px; }
+    .task-context-preview strong { color:#dec7ff; font-size:13px; }
+    .task-context-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:9px; }
     .task-list { display:grid; gap:8px; max-height:330px; overflow:auto; }
     .task-list-item { display:block; text-align:left; color:#e9e9ff; background:#101322; border:1px solid #36324e; border-radius:10px; padding:11px 12px; cursor:pointer; width:100%; font:inherit; }
     .task-list-item:hover,.task-list-item[aria-pressed="true"] { border-color:#8f77cc; background:#232039; }
@@ -747,7 +751,20 @@
             <details class="task-technical" id="taskProjectOptions">
               <summary>Koppla till projekt (valfritt)</summary>
               <select id="taskProject" class="file-control" aria-label="Koppla till projekt"><option value="">Inget projekt</option></select>
-              <p>Projektkopplingen är bara en etikett. Beskriv all information Enzo behöver i uppdraget, utan känsliga uppgifter.</p>
+              <p>Välj bara projektetikett, eller låt Enzo använda projektets sparade anteckningar.</p>
+              <div class="task-context-actions">
+                <button type="button" class="secondary" id="taskContextLoad" disabled>Använd projektanteckningar</button>
+                <button type="button" class="secondary" id="taskContextClear" hidden>Använd bara etiketten</button>
+              </div>
+              <p id="taskContextStatus" class="muted" role="status"></p>
+              <details id="taskContextPreview" class="task-context-preview" hidden>
+                <summary>Anteckningar som kommer att användas</summary>
+                <div id="taskContextContent"></div>
+                <div class="task-context-actions">
+                  <button type="button" class="secondary" id="taskContextNext" hidden>Fyll i sparat nästa steg</button>
+                  <button type="button" class="secondary" id="taskContextSuggest">Föreslå nästa steg</button>
+                </div>
+              </details>
             </details>
             <button type="button" class="primary" id="taskPlan" disabled>Skapa plan</button>
             <p class="muted" id="taskPlanHint">Du får se planen innan något arbete startar.</p>
@@ -784,7 +801,7 @@
           <select id="projectSelect" class="file-control" aria-label="Välj projekt"><option value="">Inga projekt ännu</option></select>
           <button type="button" class="secondary" id="projectOpen">Öppna</button>
           <p class="muted">Spara inte lösenord, nycklar eller känsliga personuppgifter. Skyddet kan missa privata uppgifter.</p>
-          <p class="muted">Projektanteckningar används i vanliga chattsvar när du väljer projektet. De läggs inte till i webbsökningar, dokumentanrop eller automatiskt i uppdragsmotorn.</p>
+          <p class="muted">Projektanteckningar används i vanliga chattsvar när du väljer projektet. De läggs inte till i webbsökningar eller dokumentanrop. I uppdrag kan du välja att använda en sparad kopia av anteckningarna utan webbsökning.</p>
         </div>
         <div>
           <h2 id="projectEditorHeading">Nytt projekt</h2>
@@ -1965,7 +1982,7 @@
       });
     });
     $("projectDelete").addEventListener("click",()=>{
-      if(sending||readingFile||chatLibraryBusy||pendingTurn||!projectCurrent||!confirm("Radera projektets anteckningar? Sparade chattar och filer finns kvar."))return;
+      if(sending||readingFile||chatLibraryBusy||pendingTurn||!projectCurrent||!confirm("Radera projektets anteckningar? Sparade chattar, filer och anteckningskopior i uppdrag finns kvar."))return;
       const p=projectCurrent;
       runProject(async active=>{
         const r=await apiRequest({action:"project_delete",id:p.id,revision:p.revision,confirm:true},true);
@@ -1994,6 +2011,7 @@
     // Endast listning/detalj/kvot använder panelkvoten; körning använder befintlig chatt- och agentkvot.
     const taskPanel=$("taskPanel"),navTasks=$("navTasks");
     let taskRows=[],taskDetail=null,taskQuota=null,taskBusy=false,taskEpoch=0;
+    let taskProjectContext=null,taskContextRequested=false;
     function taskFeedback(value){$("taskFeedback").textContent=value;}
     function taskNode(tag,parent,value,cls){
       const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(cls)node.className=cls;parent.append(node);return node;
@@ -2009,11 +2027,51 @@
     const taskSimpleStatus={planned:"Redo att starta",in_progress:"Delvis klart",running:"Arbetar",reviewing:"Granskar",awaiting_review:"Redo att granskas",awaiting_approval:"Väntar på ditt godkännande",completed:"Klart och godkänt",review_needs_work:"Behöver förbättras",awaiting_recovery:"Väntar på ditt beslut",blocked:"Stoppat",failed:"Behöver ett nytt försök",archived:"Arkiverat"};
     const stepSimpleStatus={pending:"Väntar",drafted:"Utkast klart – ej slutgodkänt",running:"Arbetar",failed:"Försöket misslyckades",blocked:"Stoppat",archived:"Arkiverat"};
     function taskStatus(t){return taskSimpleStatus[t.status]||t.label||"Okänd status";}
+    function drawProjectContext(target,context){
+      target.replaceChildren();
+      for(const [label,value] of [["Projekt",context.name],["Mål",context.goal],["Framsteg",context.progress],["Nästa steg",context.next_step],["Status",projectLabels[context.status]||context.status]]){
+        taskNode("strong",target,label);
+        taskNode("p",target,value||"Inte angivet");
+      }
+    }
+    function clearTaskContext(keepRequest=false,message=""){
+      taskProjectContext=null;taskContextRequested=keepRequest;
+      $("taskContextPreview").hidden=true;$("taskContextPreview").open=false;
+      $("taskContextContent").replaceChildren();$("taskContextNext").hidden=true;
+      $("taskContextStatus").textContent=message;
+      taskControls();
+    }
+    function loadTaskContext(){
+      const id=$("taskProject").value;
+      if(!id||taskBusy)return;
+      clearTaskContext(true,"Läser in projektanteckningarna…");
+      runTaskPanel(async active=>{
+        let r;
+        try{r=await apiRequest({action:"task_panel_project_context",id},true);}
+        catch(error){if(active()){
+          clearTaskContext(true,error.message);
+          if(error.message.includes("logga in"))showLogin();
+        }return;}
+        if(!active()||$("taskProject").value!==id)return;
+        if(!r.success||r.context?.id!==id||!Number.isSafeInteger(r.context.revision))throw new Error("Projektanteckningarna kunde inte läsas in.");
+        taskProjectContext=r.context;
+        drawProjectContext($("taskContextContent"),r.context);
+        $("taskContextPreview").hidden=false;$("taskContextPreview").open=true;
+        $("taskContextNext").hidden=!r.context.next_step;
+        $("taskContextStatus").textContent="En kopia används i AI-planering, delsteg och granskning. Uppdraget kan inte webbsöka. Kopian sparas med uppdraget.";
+        taskControls();
+      });
+    }
     function taskControls(){
       const busy=taskBusy||!getToken();
       for(const id of ["taskReload","taskGoal","taskProject"])$(id).disabled=busy;
-      $("taskPlan").disabled=busy||!$("taskGoal").value.trim()||!taskQuota||taskQuota.remaining<=0;
-      $("taskPlanHint").textContent=!taskQuota?"Uppdatera för att läsa in uppdragsgränsen.":taskQuota.remaining<=0?"Du kan skriva ett uppdrag nu. Skapa planen när en plats blir ledig.":"Du får se planen innan något arbete startar.";
+      $("taskContextLoad").disabled=busy||!$("taskProject").value;
+      $("taskContextClear").hidden=!taskContextRequested;$("taskContextClear").disabled=busy;
+      $("taskContextNext").disabled=busy||!taskProjectContext?.next_step;
+      $("taskContextSuggest").disabled=busy||!taskProjectContext;
+      const contextReady=!taskContextRequested||taskProjectContext?.id===$("taskProject").value;
+      $("taskPlan").disabled=busy||!$("taskGoal").value.trim()||!taskQuota||taskQuota.remaining<=0||!contextReady;
+      $("taskPlanHint").textContent=!taskQuota?"Uppdatera för att läsa in uppdragsgränsen.":taskQuota.remaining<=0?"Du kan skriva ett uppdrag nu. Skapa planen när en plats blir ledig." :!contextReady?"Läs in projektanteckningarna igen eller välj bara etiketten.":"Du får se planen innan något arbete startar.";
       for(const id of ["taskActiveList","taskDoneList","taskArchivedList"])for(const button of $(id).querySelectorAll("button"))button.disabled=busy;
       for(const button of $("taskActionButtons").querySelectorAll("button"))button.disabled=busy||button.dataset.allowed!=="true";
       for(const button of $("taskDetail").querySelectorAll("button"))if(button.dataset.manage)button.disabled=busy||button.dataset.allowed!=="true";
@@ -2042,6 +2100,9 @@
       p.replaceChildren();taskNode("option",p,"Inget projekt").value="";
       for(const project of projects){taskNode("option",p,project.name).value=project.id;}
       p.value=projects.some(x=>x.id===prior)?prior:"";
+      if(taskProjectContext&&!projects.some(x=>x.id===taskProjectContext.id&&x.revision===taskProjectContext.revision))
+        clearTaskContext(true,"Projektet har ändrats eller tagits bort. Läs in anteckningarna på nytt eller välj bara etiketten.");
+      taskControls();
     }
     // Dölj enbart serverns fasta metadata och kommandorader. Originalen finns under tekniska detaljer.
     function simpleTaskReport(text,t){
@@ -2069,6 +2130,15 @@
       const badge=taskNode("p",area,t.busy?"Arbetar – uppdatera för ny status":taskStatus(t),"task-status");badge.dataset.status=t.status;
       taskNode("h2",area,t.goal);
       if(t.project_name)taskNode("p",area,"Projekt: "+t.project_name,"muted");
+      if(detail.contextInvalid)taskNode("p",area,"Det sparade uppdragsunderlaget är ogiltigt. Skapa ett nytt uppdrag för att fortsätta.","task-error");
+      if(detail.projectContext){
+        const context=detail.projectContext;
+        taskNode("p",area,"Använder sparade projektanteckningar · ingen webbsökning","muted");
+        const box=taskNode("details",area,undefined,"task-context-preview");
+        taskNode("summary",box,"Visa anteckningarna som används (version "+context.revision+")");
+        const content=taskNode("div",box);drawProjectContext(content,context);
+        taskNode("p",box,"Detta är kopian från när uppdraget skapades. Senare ändringar i projektet påverkar inte uppdraget. Anteckningarna är inte verifierade fakta.","muted");
+      }
       if(t.status==="archived")taskNode("p",area,"Arkiverat. Återställ uppdraget för att arbeta vidare.","muted");
       const manage=detail.management;
       if(manage&&(manage.archive||manage.restore||manage.delete)){
@@ -2209,18 +2279,35 @@
       runTaskPanel(async active=>{await loadTaskDetail(id,active);if(active()){taskFeedback("");showTaskReply("");if(window.innerWidth<=900)$("taskWorkCard").scrollIntoView({block:"start"});}});
     }
     $("taskGoal").addEventListener("input",taskControls);
+    $("taskProject").addEventListener("change",()=>clearTaskContext());
+    $("taskContextLoad").addEventListener("click",loadTaskContext);
+    $("taskContextClear").addEventListener("click",()=>clearTaskContext());
+    $("taskContextNext").addEventListener("click",()=>{
+      if(taskBusy||!taskProjectContext?.next_step)return;
+      if($("taskGoal").value.trim()&&!confirm("Ersätta ditt nuvarande uppdragsmål med projektets sparade nästa steg?"))return;
+      $("taskGoal").value=taskProjectContext.next_step;taskControls();
+    });
+    $("taskContextSuggest").addEventListener("click",()=>{
+      if(taskBusy||!taskProjectContext)return;
+      if($("taskGoal").value.trim()&&!confirm("Ersätta ditt nuvarande uppdragsmål?"))return;
+      $("taskGoal").value="Föreslå nästa konkreta steg för projektet utifrån sparade mål, framsteg och nästa steg. Förklara varför och vad som behöver göras. Utan webbsökning.";
+      taskControls();
+    });
     $("taskPlan").addEventListener("click",()=>{
       const goal=$("taskGoal").value.trim(),projectId=$("taskProject").value;
       if(!goal||taskBusy||!taskQuota||taskQuota.remaining<=0)return;
-      if(!confirm("Skapa en plan för uppdraget? Planering använder en kvotplats. Inga delsteg startas."))return;
+      const context=taskContextRequested?taskProjectContext:null;
+      if(taskContextRequested&&(!context||context.id!==projectId))return;
+      const consent=context?"Skapa en plan med den visade versionen av projektanteckningarna? Kopian skickas till AI-modellen och sparas med uppdraget. Webbsökning är avstängd för detta uppdrag. Planering använder en kvotplats. Inga delsteg startas.":"Skapa en plan för uppdraget? Planering använder en kvotplats. Inga delsteg startas.";
+      if(!confirm(consent))return;
       runTaskPanel(async active=>{
         taskFeedback("Planerar uppdrag…");showTaskReply("");
-        const r=await apiRequest({message:"Planera uppdrag: "+goal,...(projectId?{projectId}:{})},true);
+        const r=await apiRequest({message:"Planera uppdrag: "+goal,...(projectId?{projectId}:{}),...(context?{useProjectContext:true,projectRevision:context.revision}:{})},true);
         if(!active())return;
         showTaskReply(r.reply||"Ingen plan bekräftades.");
         await loadTaskRows(active);if(!active())return;
         if(r.taskId){
-          $("taskGoal").value="";
+          $("taskGoal").value="";clearTaskContext();
           await loadTaskDetail(r.taskId,active);
         }
         if(active()){
@@ -2233,7 +2320,7 @@
     navTasks.addEventListener("click",()=>selectView("tasks"));
     function resetTasksOnLogout(){
       taskEpoch++;taskBusy=false;taskRows=[];taskDetail=null;taskQuota=null;
-      $("taskGoal").value="";$("taskProject").replaceChildren();$("taskProjectOptions").open=false;
+      $("taskGoal").value="";$("taskProject").replaceChildren();$("taskProjectOptions").open=false;clearTaskContext();
       for(const id of ["taskActiveList","taskDoneList","taskArchivedList"])$(id).replaceChildren();
       $("taskArchivedListBox").hidden=true;
       $("taskDetail").replaceChildren();$("taskActionButtons").replaceChildren();showTaskReply("");
