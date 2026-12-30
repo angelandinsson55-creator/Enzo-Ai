@@ -1162,5 +1162,88 @@ test("6.9: granskning vid full kvot lämnar alla utkast orörda",async()=>{
   assert.deepEqual(after.steps,d.steps);
 });
 
+const manageBody=(action,d)=>({action:"task_panel_"+action,id:d.task.id,expectedStatus:d.task.status,expectedEventId:d.management.eventId,confirm:true});
+test("7.1: arkivera och återställ planen, spärrar gamla knappar, inget AI-anrop eller ändrad agentkvot",async()=>{
+  const t=await setup(),id=(await t.send({message:"Planera uppdrag: Skriv en lista"})).taskId;
+  let d=await t.send({action:"task_panel_detail",id}),before=t.ai.length,q=d.quota.remaining;
+  const archive=manageBody("archive",d);
+  assert.equal((await t.send({...archive,confirm:false})).status,400);
+  assert.equal((await t.send(archive)).success,true);
+  d=await t.send({action:"task_panel_detail",id});
+  assert.equal(d.task.status,"archived");assert.equal(d.task.archivedFrom,"planned");
+  assert.equal(d.steps.length,2);assert.equal(d.management.restore,true);assert.deepEqual(d.actions,[]);
+  assert.equal((await t.send(archive)).status,400);
+  assert.doesNotMatch((await t.send({message:"Visa uppdrag"})).reply,new RegExp(id));
+  assert.match((await t.send({message:"Utför steg 1: "+id})).reply,/kan inte startas/);
+  assert.equal((await t.send(manageBody("restore",d))).success,true);
+  d=await t.send({action:"task_panel_detail",id});
+  assert.equal(d.task.status,"planned");assert.equal(d.management.archive,true);
+  assert.equal(d.steps[0].attempts,0);assert.equal(d.quota.remaining,q);assert.equal(t.ai.length,before);
+  assert.equal((await t.send(archive)).status,400); // gammal händelserevision även efter återställning
+});
+test("7.1: arkiverad godkänd rapport och delsteg bevaras, återställning återger exakt status och resultat",async()=>{
+  const t=await setup(),id=(await t.send({message:"Planera uppdrag: Skriv en lista"})).taskId;
+  await t.send({message:"Utför och granska uppdrag från steg 1: "+id});
+  let d=await t.send({action:"task_panel_detail",id});
+  await t.send({message:"Godkänn uppdrag: "+id,expectedReviewId:d.actions.find(a=>a.expectedReviewId).expectedReviewId});
+  d=await t.send({action:"task_panel_detail",id});assert.equal(d.task.status,"completed");
+  const saved=t.db.prepare("SELECT result FROM tasks_v1 WHERE id=?").get(id).result;
+  assert.equal((await t.send(manageBody("archive",d))).success,true);
+  d=await t.send({action:"task_panel_detail",id});assert.equal(d.task.archivedFrom,"completed");
+  assert.match(d.report,/Klar rapport/);assert.equal(d.steps.every(s=>s.status==="drafted"),true);
+  assert.equal((await t.send({action:"file_report",taskId:id})).status,400);
+  assert.equal((await t.send(manageBody("restore",d))).success,true);
+  d=await t.send({action:"task_panel_detail",id});assert.equal(d.task.status,"completed");
+  assert.equal(t.db.prepare("SELECT result FROM tasks_v1 WHERE id=?").get(id).result,saved);
+  assert.equal((await t.send({action:"file_report",taskId:id})).success,true);
+});
+test("7.1: permanent radering tar bara vald plan, steg och historik, inte andra uppdrag, filer eller kvot",async()=>{
+  const t=await setup(),id=(await t.send({message:"Planera uppdrag: Skriv lista ett"})).taskId,other=(await t.send({message:"Planera uppdrag: Skriv lista två"})).taskId;
+  const d=await t.send({action:"task_panel_detail",id}),del=manageBody("delete",d),before=t.ai.length;
+  t.db.prepare("INSERT INTO enzo_files_v1(id,user_id,name,name_key,format,content,chars) VALUES(?,?,?,?,?,?,?)").run("test-file",1,"Kopia","kopia","txt","Test",4);
+  assert.equal((await t.send({...del,confirm:false})).status,400);
+  assert.equal((await t.send({...del,expectedEventId:del.expectedEventId+1})).status,400);
+  assert.equal((await t.send(del)).deleted,true);
+  for(const [table,col] of [["tasks_v1","id"],["task_steps_v1","task_id"],["task_events_v1","task_id"]])
+    assert.equal(t.db.prepare("SELECT COUNT(*) n FROM "+table+" WHERE "+col+"=?").get(id).n,0);
+  assert.equal((await t.send({action:"task_panel_detail",id:other})).task.status,"planned");
+  assert.equal(t.db.prepare("SELECT content FROM enzo_files_v1 WHERE id='test-file'").get().content,"Test");
+  assert.equal((await t.send({action:"task_panel_quota"})).quota.remaining,d.quota.remaining);
+  assert.equal(t.ai.length,before);assert.equal((await t.send(del)).status,400);
+});
+test("7.1: pågående steg, granskning och aktiv batch kan inte arkiveras eller raderas, även med gamla knappar",async()=>{
+  const t=await setup(),id=(await t.send({message:"Planera uppdrag: Skriv en lista"})).taskId;
+  const d=await t.send({action:"task_panel_detail",id});
+  t.db.prepare("UPDATE task_steps_v1 SET status='running' WHERE task_id=? AND step_number=1").run(id);
+  for(const action of ["archive","delete"])assert.equal((await t.send(manageBody(action,d))).status,400);
+  assert.equal((await t.send({action:"task_panel_detail",id})).management.delete,false);
+  t.db.prepare("UPDATE task_steps_v1 SET status='pending' WHERE task_id=? AND step_number=1").run(id);
+  t.db.prepare("UPDATE tasks_v1 SET status='reviewing' WHERE id=?").run(id);
+  let live=await t.send({action:"task_panel_detail",id});assert.equal(live.management.delete,false);
+  assert.equal((await t.send(manageBody("delete",live))).status,400);
+  t.db.prepare("UPDATE tasks_v1 SET status='planned' WHERE id=?").run(id);
+  t.db.prepare("INSERT INTO task_events_v1(task_id,event_type,message) VALUES (?,'batch_started','active')").run(id);
+  live=await t.send({action:"task_panel_detail",id});assert.equal(live.task.busy,true);assert.equal(live.management.delete,false);
+  for(const action of ["archive","delete"])assert.equal((await t.send(manageBody(action,live))).status,400);
+  assert.equal(t.db.prepare("SELECT COUNT(*) n FROM task_steps_v1 WHERE task_id=?").get(id).n,2);
+});
+test("7.1: full kvot hindrar inte uppdragsstädning och anonyma anrop nekas",async()=>{
+  const t=await setup(),id=(await t.send({message:"Planera uppdrag: Skriv en lista"})).taskId;
+  for(let i=1;i<25;i++)t.db.prepare("INSERT INTO rate_limits(bucket,created_at) VALUES(?,?)").run("agent:day",Math.floor(Date.now()/1000));
+  let d=await t.send({action:"task_panel_detail",id});assert.equal(d.quota.remaining,0);assert.equal(d.management.archive,true);
+  assert.equal((await t.send(manageBody("archive",d))).success,true);
+  d=await t.send({action:"task_panel_detail",id});assert.equal(d.management.delete,true);
+  assert.equal((await t.send(manageBody("delete",d))).success,true);
+  assert.equal((await t.send({action:"task_panel_quota"})).quota.remaining,0);
+  t.logout();for(const action of ["archive","restore","delete"])assert.equal((await t.send(manageBody(action,d))).status,401);
+});
+test("7.1 frontend: hantering är separat från uppdragskörning, bekräftelse och aktuell status krävs",()=>{
+  const html=read("index.html");
+  assert.match(html,/if\(!confirm\(promptText\)\)return/);
+  assert.match(html,/expectedStatus:t.status,expectedEventId:management.eventId,confirm:true/);
+  assert.match(html,/if\(key==="delete"\|\|key==="archive"\)drawTaskDetail\(null\)/);
+  assert.match(html,/taskDetail.management=null/);
+});
+
 
 
