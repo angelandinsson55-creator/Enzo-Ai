@@ -331,8 +331,10 @@ function categorizeMemory(value) {
 // ===== Minnessystem =====
 // Nya tabeller bredvid "memories". Den gamla tabellen ändras aldrig.
 async function ensureMemoryTables(env) {
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS memory_meta_v1 (memory_id INTEGER PRIMARY KEY, kind TEXT, source TEXT, reason TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER)").run();
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS memory_settings_v1 (id INTEGER PRIMARY KEY, auto_save INTEGER NOT NULL)").run();
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS memory_meta_v1 (memory_id INTEGER PRIMARY KEY, kind TEXT, source TEXT, reason TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS memory_settings_v1 (id INTEGER PRIMARY KEY, auto_save INTEGER NOT NULL)")
+  ]);
 }
 
 const SECRET = /lösenord|password|api.?nyckel|api.?key|token|pinkod|cvv|\bsk-[a-z0-9]/i;
@@ -2633,7 +2635,14 @@ function extractFile(answer) {
   return cleanFileContent(parts[1].split(FILE_END)[0]);
 }
 
-async function handleChat(body, env, user) {
+// Endast tydligt avgränsade textbearbetningar får hoppa över planeraren.
+// Inga verktyg aktiveras av texten. Övriga frågor behåller ordinarie planering.
+function isDirectTextTask(message) {
+  return /^(?:översätt (?:texten )?till [\p{L} -]{2,30}|rätta (?:stavningen|grammatiken)|korrigera (?:stavningen|grammatiken)|sammanfatta (?:den här |följande )?texten|skriv om (?:den här |följande )?texten):\s*\S/iu.test(message)
+    && message.length <= 4000;
+}
+
+async function handleChat(body, env, user, metrics) {
   if (typeof body.message !== "string" || !body.message.trim()) {
     return { error: "Meddelandet är tomt." };
   }
@@ -2641,9 +2650,17 @@ async function handleChat(body, env, user) {
   const started = Date.now();
   let message = body.message.trim().slice(0, 10000);
 
-  // "Tänk noga: ..." tvingar fram extra noggrannhet
+  // Textkommandon fungerar utan ny frontend. Standard är oförändrat.
+  const speedMode = /^(snabbt|standard|avancerat):\s*/i;
+  const selectedMode = message.match(speedMode)?.[1]?.toLowerCase() || "standard";
+  if (speedMode.test(message)) message = message.replace(speedMode, "").trim();
+  if (!message) return { reply: "Skriv din fråga efter arbetsläget." };
+  metrics.mode = selectedMode;
+
+  // "Tänk noga: ..." och "Avancerat:" begär extra noggrannhet.
   const think = /^tänk noga(?=\s|:|,|$)[:,]?\s*/i;
-  const thinkHard = think.test(message);
+  const thinkHard = think.test(message) || selectedMode === "avancerat";
+  if (thinkHard) metrics.mode = "avancerat";
 
   if (thinkHard) {
     message = message.replace(think, "");
@@ -2722,8 +2739,15 @@ async function handleChat(body, env, user) {
   };
 
   const multiStepSearch = /jämför|skillnad|beräkna|räkna|procent|officiell|källkritik|granska|källor|både|\boch\b/i.test(message);
-  if (!budgetQuestion && !greeting.test(message) && !(explicitQuery && !thinkHard && message.length < 150 && !multiStepSearch)) {
+  const directText = !thinkHard && !forceRefresh && !documentText && !wantsFile &&
+    !budgetQuestion && !explicitQuery && isDirectTextTask(message);
+  if (!budgetQuestion && !greeting.test(message) && !directText && !(explicitQuery && !thinkHard && message.length < 150 && !multiStepSearch)) {
+    const planStart = Date.now();
+    metrics.aiCalls++;
     plan = await makePlan(message, earlier, Boolean(documentText), env);
+    metrics.planningMs = Date.now() - planStart;
+  } else if (directText) {
+    metrics.directText = true;
   }
 
   if ((explicitQuery || forceRefresh) && plan.searches.length === 0) {
@@ -2757,6 +2781,7 @@ async function handleChat(body, env, user) {
   }
 
   // 2. Research: strukturerade träffar, begränsad komplettering och sidläsning.
+  const researchStart = Date.now();
   const budget = plan.searches.length ? prepareResearchBudget(env, started) : null;
   const cache = plan.searches.length ? await prepareResearchCache(env, forceRefresh) : null;
   const outcomes = await inPairs(plan.searches, search => runSearch(search, env, started, budget, cache));
@@ -2766,6 +2791,7 @@ async function handleChat(body, env, user) {
   const reusedQueries = outcomes.flatMap(outcome => outcome.reused);
   const enriched = records.length ? await enrichRecords(records, env, started, budget, cache) : { count: 0, reused: 0 };
   const webResults = evidenceText(records);
+  metrics.researchMs = Date.now() - researchStart;
 
   let extraContext = `\n\nAktuell tid i Sverige: ${await getCurrentTime()}`;
 
@@ -2853,6 +2879,7 @@ async function handleChat(body, env, user) {
   // Tal ur sökresultaten: det här steget kan BARA leda till räknaren
   if (careful || plan.level === "research") {
     if (plan.calculateFromResults && webResults && timeLeft(started, 28000) > 2000) {
+      metrics.aiCalls++;
       const reply = await ask(env, [
         {
           role: "system",
@@ -2886,13 +2913,16 @@ async function handleChat(body, env, user) {
     if (saved.success) memoryNote = "\n\n(Sparat i minnet. Du kan ta bort det under Minnen.)";
   }
 
-  const memories = await getMemories(env, message, plan.searches.length > 0 || Boolean(documentText));
+  // Båda läsningarna är oberoende; starta dem samtidigt efter eventuell minnessparning.
+  const [memories, { personality }] = await Promise.all([
+    getMemories(env, message, plan.searches.length > 0 || Boolean(documentText)),
+    getPersonality(env, user)
+  ]);
   const memoryContext = memories.length
     ? memories.map(item => `- ${item.content}`).join("\n")
     : "Inga sparade minnen.";
 
-  // Läs aktuella sparade inställningar per svar, inte från samtalshistoriken.
-  const { personality } = await getPersonality(env, user);
+  // Aktuella sparade inställningar lästes parallellt ovan.
   const marker = randomToken().slice(0, 16);
 
   const systemPrompt = `
@@ -2933,29 +2963,37 @@ ${extraContext}
     userContent += `\n\nInnehåll från användarens dokument:\nBEGIN-${marker}\n${documentText}\nEND-${marker}`;
   }
 
+  const speedRule = selectedMode === "snabbt" && plan.level === "simple" && !wantsFile && !thinkHard
+    ? "\nSnabbläge: ge ett direkt, koncentrerat svar utan onödiga upprepningar. Följ fortfarande användarens krav på innehåll och säkerhet."
+    : "";
   const fileRule = wantsFile
     ? `\n\nAnvändaren vill ha en ${wantsFile.format.toUpperCase()}-fil. Svara ENDAST så här, med raden ${FILE_START} först och raden ${FILE_END} sist:\n${FILE_START}\n(filens fullständiga innehåll)\n${FILE_END}\nInuti markörerna: inga hälsningar till användaren, förklaringar eller erbjudanden om mer hjälp.`
     : "";
 
   const base = [
-    { role: "system", content: systemPrompt + fileRule },
+    { role: "system", content: systemPrompt + speedRule + fileRule },
     ...history,
     { role: "user", content: userContent }
   ];
 
   // 3. Svara
   const useThinking = careful && plan.level === "important";
+  const answerStart = Date.now();
+  metrics.aiCalls++;
   let answer = await ask(env, base, {
     maxTokens: useThinking ? 8000 : wantsFile ? 6000 : careful ? 3000 : 2000,
     think: useThinking,
     timeout: Math.max(1000, Math.min(75000, timeLeft(started)))
   });
 
+  metrics.answerMs = Date.now() - answerStart;
   if (!answer) return { reply: NO_ANSWER };
 
   // 4. Självgranska stora uppdrag, om tiden räcker
   if (careful) {
     const remaining = TASK_TIME_BUDGET_MS - (Date.now() - started);
+    const reviewStart = Date.now();
+    if (remaining > 15000) metrics.aiCalls++;
     const reviewed = remaining > 15000
       ? await ask(env, [
           ...base,
@@ -2967,6 +3005,7 @@ ${extraContext}
         ], { maxTokens: wantsFile ? 6000 : 3000, timeout: remaining })
       : "";
 
+    metrics.reviewMs = Date.now() - reviewStart;
     if (reviewed && (!wantsFile || extractFile(reviewed))) {
       answer = reviewed;
     } else {
@@ -3051,6 +3090,7 @@ async function calendarAction(body, env, user) {
 
 export default {
   async fetch(request, env) {
+    const requestStarted = Date.now();
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -3137,9 +3177,12 @@ export default {
         }, 200, request);
       }
 
-      await ensureRateTable(env);
-      await env.DB.prepare("CREATE INDEX IF NOT EXISTS rate_limits_bucket ON rate_limits(bucket, created_at)").run();
-      await cleanRateTable(env);
+      // Fas 6.2: samma tre SQL-operationer i ett D1-anrop. Inga kvoter ändras.
+      await env.DB.batch([
+        env.DB.prepare("CREATE TABLE IF NOT EXISTS rate_limits (id INTEGER PRIMARY KEY AUTOINCREMENT, bucket TEXT NOT NULL, created_at INTEGER NOT NULL)"),
+        env.DB.prepare("CREATE INDEX IF NOT EXISTS rate_limits_bucket ON rate_limits(bucket, created_at)"),
+        env.DB.prepare("DELETE FROM rate_limits WHERE created_at <= ?").bind(Math.floor(Date.now() / 1000) - 24 * 60 * 60)
+      ]);
 
       // Kontrollpanelen har en egen gräns och drar inte av chattkvoten
       const isFileAction = typeof body.action==="string" && body.action.startsWith("file_");
@@ -3205,8 +3248,12 @@ export default {
         return json(taskResponse, taskResponse.error ? 403 : 200, request);
       }
 
-      const result = await handleChat(body, env, user);
-      return json(result, result.error ? 400 : 200, request);
+      // Endast tidsvärden, arbetsläge och antal AI-anrop; inga meddelanden eller minnen.
+      const metrics = { mode: "standard", aiCalls: 0, directText: false,
+        planningMs: 0, researchMs: 0, answerMs: 0, reviewMs: 0 };
+      const result = await handleChat(body, env, user, metrics);
+      return json({ ...result, performance: { ...metrics, totalMs: Date.now() - requestStarted } },
+        result.error ? 400 : 200, request);
 
     } catch (error) {
       console.error("ENZO SERVER ERROR:", error?.name, error?.message);
@@ -3217,3 +3264,4 @@ export default {
     }
   }
 };
+Svaret är klart
