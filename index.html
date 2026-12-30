@@ -475,6 +475,31 @@
       .sidebar-heading, .sidebar hr, .nav-button:disabled, .sidebar .muted { display: none; }
       .nav-button { width: auto; margin: 0; }
     }
+    /* Fas 7.5 – lokala visningsinställningar */
+    #preferencesPanel { max-width:900px; }
+    .preferences-card { background:#151629; border:1px solid #3e3659; border-radius:14px; padding:16px; margin-top:16px; }
+    .preferences-card h2 { font-size:17px; color:#e0c9ff; margin:0 0 8px; }
+    .preference-line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:14px 0; border-top:1px solid #3e3659; }
+    .preference-line label { flex:1 1 200px; cursor:pointer; }
+    .preference-line label .muted { display:block; margin-top:4px; }
+    .preference-line select { font:inherit; border:1px solid #544178; border-radius:8px; padding:9px 12px; background:#101020; color:#e9e9ff; max-width:100%; }
+    .preference-line input[type=checkbox] { width:20px; height:20px; accent-color:#b879ff; flex:none; cursor:pointer; }
+    #preferencesFeedback { min-height:1.5em; overflow-wrap:anywhere; }
+    #preferencesFeedback[data-kind=error] { color:#f0a3a3; }
+    #preferencesFeedback[data-kind=success] { color:#72eaff; }
+    #preferencesPanel .settings-actions { justify-content:flex-start; }
+    .preferences-preview { border:1px solid #3e3659; border-radius:10px; padding:12px; margin-top:12px; font-size:15.5px; line-height:1.6; }
+    .preferences-preview[data-size=large] { font-size:18px; }
+    .preferences-preview[data-size=xlarge] { font-size:21px; }
+    html[data-enzo-text-size=large] #messages .message,
+    html[data-enzo-text-size=large] #messages .answer-content,
+    html[data-enzo-text-size=large] #messageInput { font-size:18px; }
+    html[data-enzo-text-size=xlarge] #messages .message,
+    html[data-enzo-text-size=xlarge] #messages .answer-content,
+    html[data-enzo-text-size=xlarge] #messageInput { font-size:21px; }
+    html[data-enzo-timing=off] .response-timing { display:none !important; }
+    html[data-enzo-motion=off] .enzo-core, html[data-enzo-motion=off] .enzo-core::after { animation:none !important; }
+
     /* Fas 7.4 – säkerhetsöversikt */
     #securityPanel { max-width:1100px; }
     .security-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
@@ -713,7 +738,7 @@
         <button type="button" class="nav-button" id="navCalendar" aria-controls="calendarPanel"><span class="nav-symbol" aria-hidden="true">▦</span> Kalender</button>
         <button type="button" class="nav-button" id="navFiles" aria-controls="filesPanel"><span class="nav-symbol" aria-hidden="true">◫</span> Filer</button>
         <button type="button" class="nav-button" id="navSecurity" aria-controls="securityPanel"><span class="nav-symbol" aria-hidden="true">⬡</span> Säkerhet</button>
-        <button type="button" class="nav-button" disabled><span class="nav-symbol" aria-hidden="true">⚙</span> Inställningar</button>
+        <button type="button" class="nav-button" id="navSettings" aria-controls="preferencesPanel"><span class="nav-symbol" aria-hidden="true">⚙</span> Inställningar</button>
         <p class="muted">Fler funktioner kommer senare.</p>
       </nav>
       <div class="workspace-content">
@@ -881,6 +906,43 @@
           <div class="security-line"><strong>Arbetsgräns</strong><p class="muted" id="securityAgentInfo">–</p></div>
           <details class="task-technical"><summary>Tekniska detaljer</summary><p id="securityTechnical" class="muted"></p><p class="muted">Detta är serverns konfiguration, inte en oberoende säkerhetsgranskning. Inga hemliga nycklar eller sessionstokens visas.</p></details>
         </div>
+      </div>
+    </section>
+    <section id="preferencesPanel" class="settings-panel" hidden aria-labelledby="preferencesTitle">
+      <h1 id="preferencesTitle">Inställningar</h1>
+      <p class="muted">Anpassa hur Enzo visas och hur du skriver i chatten. Inställningarna sparas i den här webbläsaren, inte i ditt konto.</p>
+      <div class="preferences-card">
+        <h2>Utseende</h2>
+        <div class="preference-line">
+          <label for="prefTextSize"><strong>Textstorlek i chatten</strong><span class="muted">Gäller meddelanden, kod och skrivfält.</span></label>
+          <select id="prefTextSize">
+            <option value="normal">Normal</option><option value="large">Stor</option><option value="xlarge">Extra stor</option>
+          </select>
+        </div>
+        <div class="preferences-preview" id="prefPreview" data-size="normal"><strong>Förhandsvisning</strong><p style="margin:5px 0 0">Så här kan ett svar se ut när du väljer textstorlek.</p></div>
+        <div class="preference-line">
+          <label for="prefMotion"><strong>Animationer</strong><span class="muted">Visa Enzos rörliga symbol. Enhetens inställning för minskad rörelse respekteras alltid.</span></label>
+          <input type="checkbox" id="prefMotion" checked>
+        </div>
+      </div>
+      <div class="preferences-card">
+        <h2>Chatt</h2>
+        <div class="preference-line">
+          <label for="prefEnter"><strong>Skicka med Enter</strong><span class="muted">När avstängt skapar Enter en ny rad och du skickar med knappen Skicka. Shift + Enter skapar alltid en ny rad.</span></label>
+          <input type="checkbox" id="prefEnter" checked>
+        </div>
+        <div class="preference-line">
+          <label for="prefTiming"><strong>Visa svarstid</strong><span class="muted">Visa första text och total tid när tidmätning finns. Ändrar inte hastigheten.</span></label>
+          <input type="checkbox" id="prefTiming" checked>
+        </div>
+      </div>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="prefSave" disabled>Spara inställningar</button>
+        <button type="button" class="secondary" id="prefReset">Välj standardvärden</button>
+      </div>
+      <p class="muted" id="preferencesFeedback" role="status" aria-live="polite"></p>
+      <div class="settings-warning">
+        <p class="muted">Personlighet, minnen och konto hanteras i respektive flik. Här ändras inte AI-modell, chattlagring, kvoter eller säkerhet.</p>
       </div>
     </section>
     <section id="projectPanel" class="settings-panel" hidden aria-labelledby="projectTitle">
@@ -1267,6 +1329,8 @@
       taskPanel.hidden = view !== "tasks";
       researchPanel.hidden = view !== "research";
       securityPanel.hidden = view !== "security";
+      preferencesPanel.hidden = view !== "settings";
+      navSettings.removeAttribute("aria-current");
       navSecurity.removeAttribute("aria-current");
       navResearch.removeAttribute("aria-current");
       navTasks.removeAttribute("aria-current");
@@ -1276,7 +1340,7 @@
       navMemory.removeAttribute("aria-current");
       navChat.removeAttribute("aria-current");
       navPersonality.removeAttribute("aria-current");
-      ({ chat: navChat, personality: navPersonality, memory: navMemory, files: navFiles, calendar: navCalendar, projects: navProjects, tasks: navTasks, research: navResearch, security: navSecurity })[view].setAttribute("aria-current", "page");
+      ({ chat: navChat, personality: navPersonality, memory: navMemory, files: navFiles, calendar: navCalendar, projects: navProjects, tasks: navTasks, research: navResearch, security: navSecurity, settings: navSettings })[view].setAttribute("aria-current", "page");
       if (view === "personality") loadPersonality();
       if (view === "memory") memoryCall({ action: "memory_list" });
       if (view === "files") loadFilePanel();
@@ -1285,6 +1349,7 @@
       if (view === "tasks") loadTasks();
       if (view === "research") loadResearch();
       if (view === "security") loadSecurity();
+      if (view === "settings") openPreferences();
     }
 
     const $ = id => document.getElementById(id);
@@ -2607,6 +2672,101 @@
       securityEpoch++;securityBusy=false;drawSecurity(null);securityFeedback("");securityPanel.hidden=true;securityControls();
     }
 
+    // Endast ofarliga visningsval – aldrig tokens, chattar eller AI-instruktioner.
+    const PREF_KEY="enzo_display_preferences_v1";
+    const PREF_DEFAULTS=Object.freeze({textSize:"normal",motion:true,enter:true,timing:true});
+    const preferencesPanel=$("preferencesPanel"),navSettings=$("navSettings");
+    let displayPrefs={...PREF_DEFAULTS},preferenceReadFailed=false;
+    function normalizePreferences(value){
+      const v=value&&typeof value==="object"&&!Array.isArray(value)?value:{};
+      return {
+        textSize:["normal","large","xlarge"].includes(v.textSize)?v.textSize:PREF_DEFAULTS.textSize,
+        motion:typeof v.motion==="boolean"?v.motion:PREF_DEFAULTS.motion,
+        enter:typeof v.enter==="boolean"?v.enter:PREF_DEFAULTS.enter,
+        timing:typeof v.timing==="boolean"?v.timing:PREF_DEFAULTS.timing
+      };
+    }
+    function applyPreferences(value){
+      displayPrefs=normalizePreferences(value);
+      const root=document.documentElement;
+      root.dataset.enzoTextSize=displayPrefs.textSize;
+      root.dataset.enzoMotion=displayPrefs.motion?"on":"off";
+      root.dataset.enzoTiming=displayPrefs.timing?"on":"off";
+    }
+    function preferenceFeedback(text,kind=""){
+      $("preferencesFeedback").textContent=text;
+      $("preferencesFeedback").dataset.kind=kind;
+    }
+    function preferenceDraft(){
+      return normalizePreferences({textSize:$("prefTextSize").value,
+        motion:$("prefMotion").checked,enter:$("prefEnter").checked,timing:$("prefTiming").checked});
+    }
+    function preferencesEqual(a,b){return a.textSize===b.textSize&&a.motion===b.motion&&a.enter===b.enter&&a.timing===b.timing;}
+    function refreshPreferenceControls(){
+      const draft=preferenceDraft();
+      $("prefPreview").dataset.size=draft.textSize;
+      $("prefSave").disabled=!getToken()||(!preferenceReadFailed&&preferencesEqual(draft,displayPrefs));
+      $("prefReset").disabled=!getToken()||preferencesEqual(draft,PREF_DEFAULTS);
+    }
+    function fillPreferenceForm(value){
+      const v=normalizePreferences(value);
+      $("prefTextSize").value=v.textSize;
+      $("prefMotion").checked=v.motion;
+      $("prefEnter").checked=v.enter;
+      $("prefTiming").checked=v.timing;
+      refreshPreferenceControls();
+    }
+    function readPreferences(){
+      try{
+        const raw=localStorage.getItem(PREF_KEY);
+        applyPreferences(raw===null?PREF_DEFAULTS:JSON.parse(raw));
+        preferenceReadFailed=false;
+        return true;
+      }catch{
+        applyPreferences(PREF_DEFAULTS);
+        preferenceReadFailed=true;
+        return false;
+      }
+    }
+    function openPreferences(){
+      if(!getToken())return;
+      const ok=readPreferences();
+      fillPreferenceForm(displayPrefs);
+      preferenceFeedback(ok?"":"Lokala inställningar kunde inte läsas. Standardvärden används tills du sparar nya val.",ok?"":"error");
+    }
+    function savePreferences(){
+      if(!getToken())return;
+      const draft=preferenceDraft();
+      try{
+        const serialized=JSON.stringify(draft);
+        localStorage.setItem(PREF_KEY,serialized);
+        if(localStorage.getItem(PREF_KEY)!==serialized)throw new Error("Sparningen kunde inte bekräftas.");
+        applyPreferences(draft);
+        preferenceReadFailed=false;
+        fillPreferenceForm(displayPrefs);
+        preferenceFeedback("Inställningarna är sparade i den här webbläsaren.","success");
+      }catch{
+        preferenceFeedback("Inställningarna kunde inte sparas. Ändringarna har inte tillämpats. Kontrollera webbläsarens lagring och försök igen.","error");
+      }
+    }
+    function resetPreferenceDraft(){
+      if(!getToken())return;
+      fillPreferenceForm(PREF_DEFAULTS);
+      preferenceFeedback(preferencesEqual(displayPrefs,PREF_DEFAULTS)?"Standardvärden används redan.":"Standardvärden valda. Klicka på Spara inställningar.");
+    }
+    function preferenceKeyShouldSend(event){
+      return displayPrefs.enter&&event.key==="Enter"&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229;
+    }
+    for(const id of ["prefTextSize","prefMotion","prefEnter","prefTiming"]){
+      $(id).addEventListener("change",()=>{
+        refreshPreferenceControls();
+        preferenceFeedback(preferencesEqual(preferenceDraft(),displayPrefs)?"":"Osparade ändringar.");
+      });
+    }
+    $("prefSave").addEventListener("click",savePreferences);
+    $("prefReset").addEventListener("click",resetPreferenceDraft);
+    navSettings.addEventListener("click",()=>selectView("settings"));
+    readPreferences();
     function showChat(username) {
       authPanel.style.display = "none";
       workspace.hidden = false;
@@ -2641,6 +2801,9 @@
       resetTasksOnLogout();
       resetResearchOnLogout();
       resetSecurityOnLogout();
+      preferencesPanel.hidden=true;
+      fillPreferenceForm(displayPrefs);
+      preferenceFeedback("");
       resetProjectsOnLogout();
       resetChatLibraryOnLogout();
       personalityEpoch++;
@@ -3193,7 +3356,7 @@
         if (file) addFileButtons(bubble, file);
         if (firstTextAt !== null) {
           const timing = document.createElement("div");
-          timing.className = "muted";
+          timing.className = "muted response-timing";
           const seconds = ms => (ms / 1000).toFixed(1).replace(".", ",") + " s";
           timing.textContent = "Första text: " + seconds(firstTextAt - started) +
             " · Hela svaret: " + seconds(performance.now() - started);
@@ -3252,7 +3415,7 @@
     sendButton.addEventListener("click", sendMessage);
 
     messageInput.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (preferenceKeyShouldSend(event)) {
         event.preventDefault();
         sendMessage();
       }
