@@ -475,26 +475,48 @@
       .sidebar-heading, .sidebar hr, .nav-button:disabled, .sidebar .muted { display: none; }
       .nav-button { width: auto; margin: 0; }
     }
-    /* Fas 6.9 – uppdrag */
+    /* Fas 7.0 – enkel uppdragsvy */
     #taskPanel { max-width:1100px; }
-    .task-quota { display:grid; grid-template-columns: minmax(0,1fr) auto; gap:7px; padding:14px; background:#101020; border:1px solid #413064; border-radius:12px; margin:14px 0; }
-    .task-quota strong { font-size:22px; color:#72eaff; }
-    .task-quota progress { grid-column:1/-1; width:100%; height:9px; accent-color:#72eaff; }
-    .task-quota p { grid-column:1/-1; margin:0; }
-    .task-grid { display:grid; grid-template-columns:minmax(0,.82fr) minmax(0,1.3fr); gap:18px; margin-top:18px; }
-    .task-grid h2 { font-size:17px; color:#e0c9ff; margin:0 0 10px; overflow-wrap:anywhere; }
-    .task-grid label { display:block; font-size:13px; color:#c6bbdf; margin:12px 0 5px; }
-    .task-grid textarea { min-height:115px; resize:vertical; }
-    .task-grid .secondary { margin-top:8px; }
+    .task-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+    .task-head h1 { margin:0; }
+    .task-quota { border:1px solid #413064; border-radius:12px; padding:13px 15px; margin:14px 0; background:#101020; }
+    .task-quota-line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+    .task-quota strong { color:#72eaff; }
+    .task-quota p { margin:7px 0 0; }
+    .task-technical { margin-top:12px; color:#bdb2d5; font-size:13px; overflow-wrap:anywhere; }
+    .task-technical summary { cursor:pointer; padding:5px 0; }
+    .task-technical progress { width:100%; height:9px; accent-color:#72eaff; }
+    .task-grid { display:grid; grid-template-columns:minmax(0,.85fr) minmax(0,1.35fr); gap:18px; align-items:start; }
+    .task-grid h2 { font-size:17px; color:#e0c9ff; margin:0 0 12px; overflow-wrap:anywhere; }
+    .task-grid h3 { font-size:14px; color:#c6bbdf; margin:15px 0 8px; }
+    .task-grid label { display:block; font-size:13px; color:#c6bbdf; margin:8px 0 5px; }
+    .task-grid textarea { min-height:100px; resize:vertical; }
+    .task-card { background:#151629; border:1px solid #3e3659; border-radius:14px; padding:16px; min-width:0; }
+    .task-card + .task-card { margin-top:14px; }
+    .task-list { display:grid; gap:8px; max-height:330px; overflow:auto; }
+    .task-list-item { display:block; text-align:left; color:#e9e9ff; background:#101322; border:1px solid #36324e; border-radius:10px; padding:11px 12px; cursor:pointer; width:100%; font:inherit; }
+    .task-list-item:hover,.task-list-item[aria-pressed="true"] { border-color:#8f77cc; background:#232039; }
+    .task-list-item:disabled { cursor:default; opacity:.65; }
+    .task-list-item strong { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; font-size:14px; line-height:1.5; }
+    .task-list-item .muted { display:block; margin-top:5px; font-size:12px; }
+    .task-list-item progress { width:100%; height:5px; accent-color:#ac83f5; }
     #taskDetail { overflow-wrap:anywhere; }
-    #taskDetail progress { width:100%; accent-color:#b879ff; }
-    .task-step { border:1px solid #413064; background:#16172c; border-radius:8px; padding:11px; margin:9px 0; overflow-wrap:anywhere; }
-    .task-step summary { cursor:pointer; color:#dec7ff; font-weight:600; }
+    #taskDetail progress { width:100%; height:12px; accent-color:#ac83f5; }
+    .task-status { display:inline-block; border-radius:20px; background:#28233e; padding:5px 10px; color:#dec7ff; font-size:13px; font-weight:600; margin:0 0 8px; }
+    .task-status[data-status="completed"] { background:#14352f; color:#a0f4ca; }
+    .task-step { border:1px solid #39334e; background:#101322; border-radius:10px; padding:12px; margin:8px 0; overflow-wrap:anywhere; }
+    .task-step summary { cursor:pointer; color:#e9e9ff; font-weight:600; line-height:1.5; }
     .task-step .answer-content { margin:12px 0 0; }
+    .task-step-state { display:block; color:#bdb2d5; font-size:12px; font-weight:400; margin:4px 0 0 16px; }
+    .task-step[data-status="drafted"] .task-step-state { color:#a0f4ca; }
     .task-error { color:#f0a3a3; }
-    #taskResult { margin-top:15px; overflow-wrap:anywhere; }
-    #taskActionButtons { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-    @media(max-width:800px){.task-grid{grid-template-columns:1fr;}}
+    #taskResult { margin-top:10px; overflow-wrap:anywhere; }
+    #taskFeedback { margin:10px 0; }
+    #taskFeedback:empty { display:none; }
+    #taskActionButtons { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:14px; }
+    #taskActionButtons .primary { width:auto; margin:0; }
+    #taskActionButtons .task-action-note { flex-basis:100%; margin:0; }
+    @media(max-width:900px){.task-grid{grid-template-columns:1fr;}.task-list{max-height:240px;}}
     /* Fas 6.8 – projektminne */
     #projectPanel { max-width:1100px; }
     .project-grid { display:grid; grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr); gap:20px; margin-top:20px; }
@@ -703,33 +725,45 @@
       </div>
     </section>
     <section id="taskPanel" class="settings-panel" hidden aria-labelledby="taskTitle">
-      <h1 id="taskTitle">Uppdrag</h1>
+      <div class="task-head"><h1 id="taskTitle">Uppdrag</h1><button type="button" class="secondary" id="taskReload">Uppdatera</button></div>
       <div class="task-quota">
-        <div><strong>Uppdragskvot</strong><p class="muted">Platser kvar under rullande 24 timmar</p></div>
-        <strong id="taskQuotaCount">–</strong>
-        <progress id="taskQuotaBar" value="0" max="25" aria-label="Återstående uppdragskvot"></progress>
+        <div class="task-quota-line"><span id="taskQuotaLabel">Uppdragsgräns</span><strong id="taskQuotaCount">–</strong></div>
         <p class="muted" id="taskQuotaTime"></p>
-        <p class="muted">Planering, varje delsteg, intern granskning och avancerade chattar delar kvoten. Uppdateras vid inläsning, ingen automatisk omkörning.</p>
+        <details class="task-technical">
+          <summary>Så fungerar gränsen</summary>
+          <progress id="taskQuotaBar" value="0" max="25" aria-label="Återstående uppdragskvot"></progress>
+          <p>Planering, varje delsteg, intern granskning och avancerade chattar delar 25 platser under rullande 24 timmar. Inget startas automatiskt när en plats blir ledig.</p>
+        </details>
       </div>
-      <div class="settings-actions"><button type="button" class="secondary" id="taskReload">Läs in status</button><span class="muted" id="taskCount"></span></div>
       <p class="muted" id="taskFeedback" role="status" aria-live="polite"></p>
       <div class="task-grid">
         <div>
-          <h2>Nytt uppdrag</h2>
-          <label for="taskGoal">Vad ska Enzo göra?</label>
-          <textarea id="taskGoal" class="file-control" maxlength="2000" placeholder="Beskriv målet och nödvändiga förutsättningar utan privata uppgifter."></textarea>
-          <label for="taskProject">Koppla till projekt (valfritt)</label>
-          <select id="taskProject" class="file-control"><option value="">Inget projekt</option></select>
-          <p class="muted">Kopplingen är en etikett. Projektets anteckningar skickas inte till planeraren; beskriv uppdraget här.</p>
-          <button type="button" class="primary" id="taskPlan" disabled>Skapa plan</button>
-          <h2 style="margin-top:24px">Sparade uppdrag</h2>
-          <select id="taskSelect" class="file-control" aria-label="Sparade uppdrag"><option value="">Inga uppdrag</option></select>
-          <button type="button" class="secondary" id="taskOpen">Öppna uppdrag</button>
+          <div class="task-card">
+            <h2>Nytt uppdrag</h2>
+            <label for="taskGoal">Vad ska Enzo göra?</label>
+            <textarea id="taskGoal" class="file-control" maxlength="2000" placeholder="Beskriv vad du vill få gjort, utan känsliga uppgifter."></textarea>
+            <details class="task-technical" id="taskProjectOptions">
+              <summary>Koppla till projekt (valfritt)</summary>
+              <select id="taskProject" class="file-control" aria-label="Koppla till projekt"><option value="">Inget projekt</option></select>
+              <p>Projektkopplingen är bara en etikett. Beskriv all information Enzo behöver i uppdraget, utan känsliga uppgifter.</p>
+            </details>
+            <button type="button" class="primary" id="taskPlan" disabled>Skapa plan</button>
+            <p class="muted" id="taskPlanHint">Du får se planen innan något arbete startar.</p>
+          </div>
+          <div class="task-card">
+            <h2>Mina uppdrag</h2>
+            <h3>Pågående</h3>
+            <div class="task-list" id="taskActiveList"></div>
+            <h3>Slutförda</h3>
+            <div class="task-list" id="taskDoneList"></div>
+            <details class="task-technical" id="taskArchivedListBox" hidden><summary>Arkiverade</summary><div class="task-list" id="taskArchivedList"></div></details>
+            <p class="muted" id="taskCount"></p>
+          </div>
         </div>
-        <div>
-          <div id="taskDetail"><p class="muted">Öppna ett uppdrag i listan.</p></div>
+        <div class="task-card" id="taskWorkCard">
+          <div id="taskDetail"><p class="muted">Välj ett uppdrag så visas planen, framstegen och resultatet här.</p></div>
           <div id="taskActionButtons"></div>
-          <div id="taskResult" class="answer-content" aria-live="polite"></div>
+          <details class="task-technical" id="taskResultBox" hidden><summary>Senaste svar från servern</summary><div id="taskResult" class="answer-content"></div></details>
         </div>
       </div>
     </section>
@@ -1964,65 +1998,116 @@
     }
     function drawTaskQuota(quota){
       taskQuota=quota;
-      $("taskQuotaCount").textContent=quota?quota.remaining+" / "+quota.limit:"–";
-      $("taskQuotaBar").value=quota?quota.remaining:0;
+      $("taskQuotaLabel").textContent=quota?.remaining===0?"Inga lediga uppdragsplatser":"Lediga uppdragsplatser";
+      $("taskQuotaCount").textContent=quota?quota.remaining+" av "+quota.limit:"–";
       $("taskQuotaBar").max=quota?.limit||25;
-      $("taskQuotaTime").textContent=quota?.nextReleaseAt?"Nästa plats återkommer "+new Date(quota.nextReleaseAt).toLocaleString("sv-SE",{timeZone:"Europe/Stockholm",dateStyle:"short",timeStyle:"short"})+" (svensk tid).":"";
+      $("taskQuotaBar").value=quota?quota.remaining:0;
+      $("taskQuotaTime").textContent=quota?.nextReleaseAt?"Nästa plats: "+new Date(quota.nextReleaseAt).toLocaleString("sv-SE",{timeZone:"Europe/Stockholm",dateStyle:"short",timeStyle:"short"})+" (svensk tid).":quota?"":"Uppdatera för att se hur mycket arbete som kan startas.";
     }
+    const taskSimpleStatus={planned:"Redo att starta",in_progress:"Delvis klart",running:"Arbetar",reviewing:"Granskar",awaiting_review:"Redo att granskas",awaiting_approval:"Väntar på ditt godkännande",completed:"Klart och godkänt",review_needs_work:"Behöver förbättras",awaiting_recovery:"Väntar på ditt beslut",blocked:"Stoppat",failed:"Behöver ett nytt försök",archived:"Arkiverat"};
+    const stepSimpleStatus={pending:"Väntar",drafted:"Utkast klart – ej slutgodkänt",running:"Arbetar",failed:"Försöket misslyckades",blocked:"Stoppat",archived:"Arkiverat"};
+    function taskStatus(t){return taskSimpleStatus[t.status]||t.label||"Okänd status";}
     function taskControls(){
       const busy=taskBusy||!getToken();
-      for(const id of ["taskReload","taskSelect","taskOpen","taskGoal","taskProject"])$(id).disabled=busy;
+      for(const id of ["taskReload","taskGoal","taskProject"])$(id).disabled=busy;
       $("taskPlan").disabled=busy||!$("taskGoal").value.trim()||!taskQuota||taskQuota.remaining<=0;
+      $("taskPlanHint").textContent=!taskQuota?"Uppdatera för att läsa in uppdragsgränsen.":taskQuota.remaining<=0?"Du kan skriva ett uppdrag nu. Skapa planen när en plats blir ledig.":"Du får se planen innan något arbete startar.";
+      for(const id of ["taskActiveList","taskDoneList","taskArchivedList"])for(const button of $(id).querySelectorAll("button"))button.disabled=busy;
       for(const button of $("taskActionButtons").querySelectorAll("button"))button.disabled=busy||button.dataset.allowed!=="true";
     }
-    function drawTaskRows(projects){
-      const select=$("taskSelect"),previous=taskDetail?.task?.id||select.value;
-      select.replaceChildren();
-      const empty=taskNode("option",select,taskRows.length?"Välj uppdrag":"Inga sparade uppdrag");empty.value="";
+    function drawTaskLists(){
+      const active=$("taskActiveList"),done=$("taskDoneList"),archived=$("taskArchivedList");
+      for(const list of [active,done,archived])list.replaceChildren();
       for(const t of taskRows){
-        const label=(t.project_name?t.project_name+" · ":"")+t.goal.slice(0,90)+" · "+t.drafted+"/"+t.total;
-        const option=taskNode("option",select,label);option.value=t.id;
+        const list=t.status==="completed"?done:t.status==="archived"?archived:active;
+        const button=taskNode("button",list,undefined,"task-list-item");
+        button.type="button";button.setAttribute("aria-pressed",String(taskDetail?.task?.id===t.id));
+        taskNode("strong",button,t.goal);
+        taskNode("span",button,(t.project_name?t.project_name+" · ":"")+taskStatus(t)+" · "+t.drafted+"/"+t.total+" steg","muted");
+        const progress=taskNode("progress",button);progress.max=Math.max(1,t.total);progress.value=t.drafted;progress.setAttribute("aria-label","Sparade delutkast");
+        button.addEventListener("click",()=>openTask(t.id));
       }
-      select.value=taskRows.some(t=>t.id===previous)?previous:"";
-      $("taskCount").textContent=taskRows.length+" senaste uppdrag";
+      if(!active.children.length)taskNode("p",active,"Inga pågående uppdrag.","muted");
+      if(!done.children.length)taskNode("p",done,"Inga slutförda uppdrag ännu.","muted");
+      $("taskArchivedListBox").hidden=!archived.children.length;
+      $("taskCount").textContent=taskRows.length>=50?"Visar 50 senaste uppdrag.":"";
+      taskControls();
+    }
+    function drawTaskRows(projects){
+      drawTaskLists();
       const p=$("taskProject"),prior=p.value;
       p.replaceChildren();taskNode("option",p,"Inget projekt").value="";
       for(const project of projects){taskNode("option",p,project.name).value=project.id;}
       p.value=projects.some(x=>x.id===prior)?prior:"";
     }
+    // Dölj enbart serverns fasta metadata och kommandorader. Originalen finns under tekniska detaljer.
+    function simpleTaskReport(text,t){
+      const lines=text.split("\n");
+      if(lines[0]==="Uppdrag: "+t.id)lines.shift();
+      if(lines[0]==="Status: "+t.label)lines.shift();
+      if(lines.at(-1)==="Granska rapporten själv. Om den stämmer, skriv Godkänn uppdrag: "+t.id+". Uppdraget är inte slutfört ännu.")
+        lines[lines.length-1]="Läs rapporten själv innan du godkänner den. Uppdraget är inte slutfört ännu.";
+      if(lines.at(-1)==="Uppdraget är inte slutfört och kan inte godkännas i sitt nuvarande tillstånd. Delresultaten har inte ändrats. Skriv Föreslå korrigering: "+t.id+" för att undersöka om bristerna kan åtgärdas säkert.")
+        lines[lines.length-1]="Uppdraget kan inte godkännas ännu. Delresultaten finns kvar. Undersök förbättringsförslaget innan du fortsätter.";
+      if(lines.at(-1)==="Avbryt återhämtning: "+t.id&&lines.at(-2)==="Godkänn återhämtning: "+t.id)lines.splice(-2);
+      return lines.join("\n").trim();
+    }
+    function showTaskReply(text){
+      $("taskResult").replaceChildren();
+      $("taskResultBox").hidden=!text;$("taskResultBox").open=false;
+      if(text)renderAssistantText($("taskResult"),text);
+    }
     function drawTaskDetail(detail){
       taskDetail=detail;
       const area=$("taskDetail"),buttons=$("taskActionButtons");
-      area.replaceChildren();buttons.replaceChildren();
-      if(!detail){taskNode("p",area,"Öppna ett uppdrag i listan.","muted");taskControls();return;}
+      area.replaceChildren();buttons.replaceChildren();drawTaskLists();
+      if(!detail){taskNode("p",area,"Välj ett uppdrag så visas planen, framstegen och resultatet här.","muted");taskControls();return;}
       const t=detail.task,steps=detail.steps;
+      const badge=taskNode("p",area,t.busy?"Arbetar – uppdatera för ny status":taskStatus(t),"task-status");badge.dataset.status=t.status;
       taskNode("h2",area,t.goal);
-      taskNode("p",area,(t.project_name?"Projekt: "+t.project_name+" · ":"")+t.label,"muted");
-      const progress=taskNode("progress",area);progress.max=Math.max(1,steps.length);progress.value=steps.filter(s=>s.status==="drafted").length;
-      taskNode("p",area,progress.value+" av "+steps.length+" delutkast sparade. Slutligt godkännande är separat.","muted");
-      if(t.busy)taskNode("p",area,"En samlad körning pågår eller väntar på att låset upphör. Läs in status igen.","muted");
+      if(t.project_name)taskNode("p",area,"Projekt: "+t.project_name,"muted");
+      const progress=taskNode("progress",area);progress.max=Math.max(1,steps.length);progress.value=steps.filter(s=>s.status==="drafted").length;progress.setAttribute("aria-label","Sparade delutkast");
+      taskNode("p",area,progress.value+" av "+steps.length+" delsteg har sparade utkast"+(t.status==="completed"?". Rapporten är godkänd.":". Slutligt godkännande återstår."),"muted");
       if(t.error)taskNode("p",area,t.error,"task-error");
+      taskNode("h3",area,"Plan och delresultat");
       for(const step of steps){
-        const block=taskNode("details",area,undefined,"task-step");
-        taskNode("summary",block,step.step_number+". "+step.instruction);
-        taskNode("p",block,step.label+" · Försök: "+step.attempts+" / 2","muted");
+        const block=taskNode("details",area,undefined,"task-step");block.dataset.status=step.status;
+        const summary=taskNode("summary",block,step.step_number+". "+step.instruction);
+        taskNode("span",summary,stepSimpleStatus[step.status]||step.label,"task-step-state");
         if(step.error)taskNode("p",block,step.error,"task-error");
         if(step.result){const result=taskNode("div",block,undefined,"answer-content");renderAssistantText(result,step.result);}
       }
       if(detail.report){
-        const block=taskNode("details",area,undefined,"task-step");block.open=true;
-        taskNode("summary",block,t.status==="awaiting_recovery"?"Tidigare slutrapport":"Slutrapport");
-        const result=taskNode("div",block,undefined,"answer-content");renderAssistantText(result,detail.report);
+        const block=taskNode("details",area,undefined,"task-step");block.open=t.status!=="awaiting_recovery";
+        taskNode("summary",block,t.status==="awaiting_recovery"?"Tidigare slutrapport":"Resultat och granskning");
+        const result=taskNode("div",block,undefined,"answer-content");renderAssistantText(result,simpleTaskReport(detail.report,t));
       }
       if(detail.recovery){
-        const block=taskNode("div",area,undefined,"answer-content task-step");renderAssistantText(block,detail.recovery);
+        const block=taskNode("div",area,undefined,"task-step");
+        taskNode("h3",block,"Förslag för att fortsätta");
+        const text=taskNode("div",block,undefined,"answer-content");renderAssistantText(text,simpleTaskReport(detail.recovery,t));
       }
-      for(const action of detail.actions){
-        const button=taskNode("button",buttons,action.label+(action.cost>1?" (högst "+action.cost+" kvotplatser)":""),"secondary");
+      const tech=taskNode("details",area,undefined,"task-technical");
+      taskNode("summary",tech,"Tekniska detaljer");
+      taskNode("p",tech,"Uppdrags-ID: "+t.id);
+      taskNode("p",tech,"Serverstatus: "+t.label);
+      for(const s of steps)taskNode("p",tech,"Steg "+s.step_number+": "+s.label+" · Försök: "+s.attempts+" / 2");
+      if(detail.report){const raw=taskNode("div",tech,undefined,"answer-content");renderAssistantText(raw,detail.report);}
+      if(detail.recovery){const raw=taskNode("div",tech,undefined,"answer-content");renderAssistantText(raw,detail.recovery);}
+      const actions=[...detail.actions].sort((a,b)=>Number(b.label==="Utför och granska")-Number(a.label==="Utför och granska"));
+      const simpleLabels={"Utför och granska":progress.value>0?"Fortsätt arbetet":"Starta arbetet","Utför nästa steg":"Gör bara nästa steg","Granska uppdrag":"Granska resultatet","Godkänn slutrapport":"Godkänn uppdrag","Undersök återhämtning":"Undersök hur vi kan fortsätta","Godkänn återhämtning":"Godkänn förslaget","Avbryt förslag":"Avbryt förslaget"};
+      if(actions.length){
+        taskNode("h3",buttons,"Nästa åtgärd","task-action-note");
+        if(actions.some(a=>a.label==="Utför och granska"))taskNode("p",buttons,"Enzo gör högst tre nya steg och granskar om möjligt. Vid stopp behöver du fortsätta manuellt.","muted task-action-note");
+        if(actions.every(a=>!a.enabled))taskNode("p",buttons,"Vänta på en ledig uppdragsplats och klicka på Uppdatera.","muted task-action-note");
+      }
+      for(const [i,action] of actions.entries()){
+        const button=taskNode("button",buttons,simpleLabels[action.label]||action.label,i===0?"primary":"secondary");
         button.type="button";button.dataset.allowed=String(action.enabled===true);button.disabled=!action.enabled||taskBusy;
         button.addEventListener("click",()=>performTaskAction(action));
+        taskNode("p",tech,"Åtgärd: "+action.message+" · högst "+action.cost+" platser");
       }
-      if(!detail.actions.length)taskNode("p",buttons,t.status==="completed"?"Uppdraget är godkänt.":"Ingen ny åtgärd är tillgänglig i nuvarande status.","muted");
+      if(!actions.length)taskNode("p",buttons,t.status==="completed"?"Uppdraget är godkänt.":t.busy?"Enzo arbetar. Uppdatera för att se ny status.":"Ingen ny åtgärd är tillgänglig just nu.","muted");
       taskControls();
     }
     function invalidateTaskActions(){
@@ -2047,7 +2132,7 @@
       const r=await apiRequest({action:"task_panel_detail",id},true);
       if(!active())return;
       if(!r.success||r.task?.id!==id||!Array.isArray(r.steps)||!Array.isArray(r.actions))throw new Error("Uppdraget kunde inte läsas.");
-      drawTaskQuota(r.quota);drawTaskDetail(r);$("taskSelect").value=id;
+      drawTaskQuota(r.quota);drawTaskDetail(r);
     }
     function loadTasks(){
       return runTaskPanel(async active=>{
@@ -2061,51 +2146,61 @@
     async function performTaskAction(action){
       if(taskBusy||!action.enabled||!taskDetail?.actions.includes(action))return;
       if(action.confirmText&&!confirm(action.confirmText))return;
-      const id=taskDetail.task.id;
+      const id=taskDetail.task.id,previous=JSON.stringify([taskDetail.task.status,taskDetail.task.error,taskDetail.steps,taskDetail.report,taskDetail.recovery]);
       await runTaskPanel(async active=>{
         invalidateTaskActions();
-        taskFeedback("Arbetar… vänta på bekräftelse. Uppdrag körs inte automatiskt i bakgrunden.");
-        $("taskResult").replaceChildren();
+        taskFeedback("Arbetar… vänta tills Enzo svarar.");
+        showTaskReply("");
         const body={message:action.message,
           ...(action.expectedReviewId?{expectedReviewId:action.expectedReviewId}:{}),
           ...(action.expectedRecoveryId?{expectedRecoveryId:action.expectedRecoveryId}:{})};
         // Samma serverroute och kvot som ett uttryckligt chattkommando.
         const result=await apiRequest(body,true);
         if(!active())return;
-        renderAssistantText($("taskResult"),result.reply||"Inget svar kunde bekräftas.");
+        showTaskReply(result.reply||"Inget svar kunde bekräftas.");
         taskFeedback("Svar mottaget. Läser in sparad status…");
         await loadTaskRows(active);if(!active())return;
-        await loadTaskDetail(id,active);if(active())taskFeedback("Sparad status uppdaterad.");
+        await loadTaskDetail(id,active);if(active()){
+          const t=taskDetail.task,unchanged=previous===JSON.stringify([t.status,t.error,taskDetail.steps,taskDetail.report,taskDetail.recovery]);
+          taskFeedback(unchanged?"Ingen ändring bekräftades. Läs senaste svaret.":taskStatus(t)+".");
+          if(unchanged||["failed","blocked","review_needs_work"].includes(t.status))$("taskResultBox").open=true;
+        }
       });
     }
     $("taskReload").addEventListener("click",loadTasks);
-    $("taskOpen").addEventListener("click",()=>{
-      const id=$("taskSelect").value;if(!id)return;
-      runTaskPanel(async active=>{await loadTaskDetail(id,active);if(active()){taskFeedback("");$("taskResult").replaceChildren();}});
-    });
+    function openTask(id){
+      if(!id)return;
+      runTaskPanel(async active=>{await loadTaskDetail(id,active);if(active()){taskFeedback("");showTaskReply("");if(window.innerWidth<=900)$("taskWorkCard").scrollIntoView({block:"start"});}});
+    }
     $("taskGoal").addEventListener("input",taskControls);
     $("taskPlan").addEventListener("click",()=>{
       const goal=$("taskGoal").value.trim(),projectId=$("taskProject").value;
       if(!goal||taskBusy||!taskQuota||taskQuota.remaining<=0)return;
       if(!confirm("Skapa en plan för uppdraget? Planering använder en kvotplats. Inga delsteg startas."))return;
       runTaskPanel(async active=>{
-        taskFeedback("Planerar uppdrag…");$("taskResult").replaceChildren();
+        taskFeedback("Planerar uppdrag…");showTaskReply("");
         const r=await apiRequest({message:"Planera uppdrag: "+goal,...(projectId?{projectId}:{})},true);
         if(!active())return;
-        renderAssistantText($("taskResult"),r.reply||"Ingen plan bekräftades.");
+        showTaskReply(r.reply||"Ingen plan bekräftades.");
         await loadTaskRows(active);if(!active())return;
         if(r.taskId){
           $("taskGoal").value="";
           await loadTaskDetail(r.taskId,active);
         }
-        if(active())taskFeedback(r.taskId?"Planen är sparad. Godkänn nästa steg separat.":"Läs svaret innan du försöker igen.");
+        if(active()){
+          taskFeedback(r.taskId?"Planen är sparad. Läs planen och välj när arbetet ska starta.":"Ingen plan sparades. Läs senaste svaret.");
+          if(!r.taskId)$("taskResultBox").open=true;
+          if(window.innerWidth<=900)$("taskWorkCard").scrollIntoView({block:"start"});
+        }
       });
     });
     navTasks.addEventListener("click",()=>selectView("tasks"));
     function resetTasksOnLogout(){
       taskEpoch++;taskBusy=false;taskRows=[];taskDetail=null;taskQuota=null;
-      $("taskGoal").value="";$("taskSelect").replaceChildren();$("taskProject").replaceChildren();
-      $("taskDetail").replaceChildren();$("taskActionButtons").replaceChildren();$("taskResult").replaceChildren();
+      $("taskGoal").value="";$("taskProject").replaceChildren();$("taskProjectOptions").open=false;
+      for(const id of ["taskActiveList","taskDoneList","taskArchivedList"])$(id).replaceChildren();
+      $("taskArchivedListBox").hidden=true;
+      $("taskDetail").replaceChildren();$("taskActionButtons").replaceChildren();showTaskReply("");
       $("taskCount").textContent="";drawTaskQuota(null);taskFeedback("");taskPanel.hidden=true;taskControls();
     }
 
