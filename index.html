@@ -949,6 +949,10 @@
       <div class="preferences-card">
         <h2>Chatt</h2>
         <div class="preference-line">
+          <label for="prefAutoProject"><strong>Automatiskt projektminne</strong><span class="muted">Tillåt att relevanta sparade projekt används av AI-modellen. Avstängt från början och i tillfälliga chattar. Namn och mål kan användas i svar med webbkällor, men skickas inte som projektunderlag till söktjänsten.</span></label>
+          <input type="checkbox" id="prefAutoProject">
+        </div>
+        <div class="preference-line">
           <label for="prefEnter"><strong>Skicka med Enter</strong><span class="muted">När avstängt skapar Enter en ny rad och du skickar med knappen Skicka. Shift + Enter skapar alltid en ny rad.</span></label>
           <input type="checkbox" id="prefEnter" checked>
         </div>
@@ -2519,9 +2523,14 @@ function selectView(view) {
       if(!confirm(consent))return;
       runTaskPanel(async active=>{
         taskFeedback("Planerar uppdrag…");showTaskReply("");
-        const r=await apiRequest({message:"Planera uppdrag: "+goal,...(projectId?{projectId}:{}),...(context?{useProjectContext:true,projectRevision:context.revision}:{})},true);
+        const r=await apiRequest({message:"Planera uppdrag: "+goal,autoProject:displayPrefs.autoProject,...(projectId?{projectId}:{}),...(context?{useProjectContext:true,projectRevision:context.revision}:{})},true);
         if(!active())return;
         showTaskReply(r.reply||"Ingen plan bekräftades.");
+        if(r.suggestedProjectId&&Array.from($("taskProject").options).some(o=>o.value===r.suggestedProjectId)){
+          $("taskProject").value=r.suggestedProjectId;
+          $("taskProjectOptions").open=true;
+          clearTaskContext();
+        }
         await loadTaskRows(active);if(!active())return;
         if(r.taskId){
           $("taskGoal").value="";clearTaskContext();
@@ -2723,7 +2732,7 @@ function selectView(view) {
 
     // Endast ofarliga visningsval – aldrig tokens, chattar eller AI-instruktioner.
     const PREF_KEY="enzo_display_preferences_v1";
-    const PREF_DEFAULTS=Object.freeze({textSize:"normal",motion:true,enter:true,timing:true});
+    const PREF_DEFAULTS=Object.freeze({textSize:"normal",motion:true,enter:true,timing:true,autoProject:false});
     const preferencesPanel=$("preferencesPanel"),navSettings=$("navSettings");
     let displayPrefs={...PREF_DEFAULTS},preferenceReadFailed=false;
     function normalizePreferences(value){
@@ -2732,7 +2741,8 @@ function selectView(view) {
         textSize:["normal","large","xlarge"].includes(v.textSize)?v.textSize:PREF_DEFAULTS.textSize,
         motion:typeof v.motion==="boolean"?v.motion:PREF_DEFAULTS.motion,
         enter:typeof v.enter==="boolean"?v.enter:PREF_DEFAULTS.enter,
-        timing:typeof v.timing==="boolean"?v.timing:PREF_DEFAULTS.timing
+        timing:typeof v.timing==="boolean"?v.timing:PREF_DEFAULTS.timing,
+        autoProject:v.autoProject===true
       };
     }
     function applyPreferences(value){
@@ -2748,9 +2758,9 @@ function selectView(view) {
     }
     function preferenceDraft(){
       return normalizePreferences({textSize:$("prefTextSize").value,
-        motion:$("prefMotion").checked,enter:$("prefEnter").checked,timing:$("prefTiming").checked});
+        motion:$("prefMotion").checked,enter:$("prefEnter").checked,timing:$("prefTiming").checked,autoProject:$("prefAutoProject").checked});
     }
-    function preferencesEqual(a,b){return a.textSize===b.textSize&&a.motion===b.motion&&a.enter===b.enter&&a.timing===b.timing;}
+    function preferencesEqual(a,b){return a.textSize===b.textSize&&a.motion===b.motion&&a.enter===b.enter&&a.timing===b.timing&&a.autoProject===b.autoProject;}
     function refreshPreferenceControls(){
       const draft=preferenceDraft();
       $("prefPreview").dataset.size=draft.textSize;
@@ -2763,6 +2773,7 @@ function selectView(view) {
       $("prefMotion").checked=v.motion;
       $("prefEnter").checked=v.enter;
       $("prefTiming").checked=v.timing;
+      $("prefAutoProject").checked=v.autoProject;
       refreshPreferenceControls();
     }
     function readPreferences(){
@@ -2806,7 +2817,7 @@ function selectView(view) {
     function preferenceKeyShouldSend(event){
       return displayPrefs.enter&&event.key==="Enter"&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229;
     }
-    for(const id of ["prefTextSize","prefMotion","prefEnter","prefTiming"]){
+    for(const id of ["prefTextSize","prefMotion","prefEnter","prefTiming","prefAutoProject"]){
       $(id).addEventListener("change",()=>{
         refreshPreferenceControls();
         preferenceFeedback(preferencesEqual(preferenceDraft(),displayPrefs)?"":"Osparade ändringar.");
@@ -3374,6 +3385,8 @@ function selectView(view) {
           message,
           documentText,
           ...(activeProject?{projectId:activeProject.id}:{}),
+          autoProject: displayPrefs.autoProject && !chatTemporary,
+          temporaryChat: chatTemporary,
           history: chatHistory,
           previousAnswer: lastExportable.slice(0, FILE_MAX_CHARS + 1),
           stream: true
@@ -3408,6 +3421,13 @@ function selectView(view) {
           !file && typeof result.reply === "string" && !!result.reply.trim()
         );
         if (file) addFileButtons(bubble, file);
+        if(result.projectUse && typeof result.projectUse.name === "string"){
+          const info=document.createElement("div");
+          info.className="muted";
+          const mode=result.projectUse.mode;
+          info.textContent=(mode==="full"?"Använde projekt: ":mode==="goal"?"Använde projektets namn och mål: ":"Projektunderlag utelämnades: ")+result.projectUse.name+(mode==="sensitive"?" (känsligt eller ogiltigt underlag)":mode==="document"?" (bifogat dokument)":"");
+          bubble.appendChild(info);
+        }
         if (firstTextAt !== null) {
           const timing = document.createElement("div");
           timing.className = "muted response-timing";
@@ -3631,3 +3651,7 @@ function selectView(view) {
 </script>
 </body>
 </html>
+
+
+
+Svaret är klart
