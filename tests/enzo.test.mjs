@@ -869,7 +869,14 @@ test("6.7: frontend återställer kontext, tidigare filtext, bilagor och sparsta
   // Chattinnehåll, bilagor, token och annan kontodata får fortfarande inte lagras där.
   const prefsStart=html.indexOf("    const PREF_KEY="),prefsEnd=html.indexOf("    function showChat(",prefsStart);
   assert.ok(prefsStart>=0&&prefsEnd>prefsStart);
-  assert.doesNotMatch(html.slice(0,prefsStart)+html.slice(prefsEnd),/localStorage\./);
+  const voiceStart=html.indexOf('// Fas 7.6 – röstfunktioner');
+  assert.ok(voiceStart>prefsEnd);
+  assert.doesNotMatch(html.slice(0,prefsStart)+html.slice(prefsEnd,voiceStart),/localStorage\./);
+  const voice=html.slice(voiceStart);
+  assert.match(voice,/const KEY="enzo_voice_v1"/);
+  assert.deepEqual([...voice.matchAll(/localStorage\.(getItem|setItem)\(/g)].map(m=>m[1]),["getItem","setItem"]);
+  assert.match(voice,/localStorage.getItem\(KEY\)/);
+  assert.match(voice,/localStorage.setItem\(KEY,JSON.stringify\(prefs\)\)/);
   assert.deepEqual([...html.slice(prefsStart,prefsEnd).matchAll(/localStorage\.(getItem|setItem)\(([^)]*)\)/g)].map(m=>m[0]),
     ["localStorage.getItem(PREF_KEY)","localStorage.setItem(PREF_KEY,serialized)","localStorage.getItem(PREF_KEY)"]);
 });
@@ -958,12 +965,14 @@ test("6.8: bara valt projekt skickas till svarsmotorn, aldrig planeraren eller v
   await t.send({message:"Hur ska vi förbättra projektet?"});
   assert.doesNotMatch(JSON.stringify(t.ai.at(-1)),/VALT-PROJEKT-FRÅN-DATABAS|ANNAT-PROJEKT-HEMLIGT/);
 });
-test("6.8: research och dokument får inte de sparade projektanteckningarna eller tidigare projekthistorik",async()=>{
+test("6.8: research får endast projektmål i slutligt svar, dokument och tidigare historik isoleras",async()=>{
   const t=await setup({plan:{level:"research",searches:[{query:"webbdesign"}]},answer:"Svar [K1]"}),a=await createProject(t,projectData("Enzo",{goal:"PROJEKTDATA-ISOLERAS"}));
   await t.send({message:"Sök: webbdesign",projectId:a.id,history:[{role:"user",content:"PROJEKT-HISTORIK-ISOLERAS"}]});
   assert.ok(t.web.length);
   assert.doesNotMatch(JSON.stringify(t.sent),/PROJEKTDATA-ISOLERAS|PROJEKT-HISTORIK-ISOLERAS/);
-  assert.doesNotMatch(JSON.stringify(t.ai),/PROJEKTDATA-ISOLERAS|PROJEKT-HISTORIK-ISOLERAS/);
+  assert.doesNotMatch(JSON.stringify(t.ai),/PROJEKT-HISTORIK-ISOLERAS/);
+  assert.match(JSON.stringify(t.ai.at(-1)),/PROJEKTDATA-ISOLERAS/);
+  assert.doesNotMatch(JSON.stringify(t.ai.slice(0,-1)),/PROJEKTDATA-ISOLERAS/);
   const u=await setup({answer:"Dokumentsvar"}),p=await createProject(u,projectData("Enzo",{goal:"PROJEKTDATA-DOKUMENT"}));
   await u.send({message:"Förklara detta",projectId:p.id,documentText:"Något från fil",history:[{role:"assistant",content:"GAMMAL-PROJEKTINFO"}]});
   assert.doesNotMatch(JSON.stringify(u.ai),/PROJEKTDATA-DOKUMENT|GAMMAL-PROJEKTINFO/);
@@ -1525,7 +1534,7 @@ test("7.5: endast uttrycklig sparning, omstart och återställning",async()=>{
   assert.equal(h.$("prefPreview").dataset.size,"large");assert.equal(h.root.dataset.enzoTextSize,"normal");
   assert.equal(h.writes.length,0);assert.equal(h.$("prefSave").disabled,false);
   h.$("prefSave").events.click();
-  assert.deepEqual(JSON.parse(h.raw()),{textSize:"large",motion:false,enter:false,timing:false});
+  assert.deepEqual(JSON.parse(h.raw()),{textSize:"large",motion:false,enter:false,timing:false,autoProject:false});
   assert.equal(h.root.dataset.enzoTextSize,"large");
   assert.equal(h.root.dataset.enzoMotion,"off");assert.equal(h.root.dataset.enzoTiming,"off");
   assert.equal(h.run('preferenceKeyShouldSend({key:"Enter"})'),false);
@@ -1546,8 +1555,8 @@ test("7.5: okända fält och ogiltiga värden påverkar inte inställningarna",a
   assert.equal(h.root.dataset.enzoTextSize,"normal");
   assert.equal(h.root.dataset.enzoMotion,"on");assert.equal(h.root.dataset.enzoTiming,"on");
   h.$("prefTextSize").value="xlarge";h.run("savePreferences()");
-  assert.deepEqual(JSON.parse(h.raw()),{textSize:"xlarge",motion:true,enter:true,timing:true});
-  assert.deepEqual(Object.keys(JSON.parse(h.raw())).sort(),["enter","motion","textSize","timing"]);
+  assert.deepEqual(JSON.parse(h.raw()),{textSize:"xlarge",motion:true,enter:true,timing:true,autoProject:false});
+  assert.deepEqual(Object.keys(JSON.parse(h.raw())).sort(),["autoProject","enter","motion","textSize","timing"]);
 });
 
 test("7.5: lagringsfel ger korrekt besked och utloggad kan inte spara",async()=>{
