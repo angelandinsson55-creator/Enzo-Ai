@@ -3530,21 +3530,32 @@ function selectView(view) {
   }
   function stopAll(){stopSpeech();killMic();$("voiceConsent").hidden=true;}
   function startMic(){
-    if(!getToken()||rec)return;
+    if(!getToken()||rec||document.hidden)return;
     if(!prefs.micOk){stopSpeech();$("voiceConsent").hidden=false;return;}
     stopSpeech();
-    const before=messageInput.value.trim();
+    let before=messageInput.value.trim();
     let failed=false;
     try{
       const r=new Rec();rec=r;
-      r.lang="sv-SE";r.interimResults=true;r.continuous=false;
+      r.lang="sv-SE";r.interimResults=true;r.continuous=true;
       r.onresult=e=>{
-        if(rec!==r)return;
-        const heard=Array.from(e.results,x=>x[0].transcript).join("").trim();
+        if(rec!==r||r.dead)return;
+        const heard=Array.from(e.results,x=>x[0].transcript).join(" ").trim();
         messageInput.value=[before,heard].filter(Boolean).join(" ");
       };
-      r.onerror=e=>{if(e.error!=="aborted"){failed=true;say(errors[e.error]||"Taligenkänningen misslyckades. Du kan skriva som vanligt.",true);}};
-      r.onend=()=>{if(rec!==r)return;rec=null;micUI(false);if(!failed)say(messageInput.value.trim()===before?"":"Kontrollera texten och tryck på Skicka.");};
+      r.onerror=e=>{if(rec!==r||r.dead)return;if(e.error!=="no-speech"){failed=true;say(errors[e.error]||"Taligenkänningen misslyckades. Du kan skriva som vanligt.",true);}};
+      r.onend=()=>{
+        if(rec!==r||r.dead)return;
+        if(failed||r.stopping||document.hidden||!getToken()){
+          rec=null;micUI(false);if(!failed)say("Kontrollera texten och tryck på Skicka.");return;
+        }
+        before=messageInput.value.trim();
+        setTimeout(()=>{
+          if(rec!==r||r.dead||r.stopping)return;
+          if(document.hidden||!getToken()){killMic();return;}
+          try{r.start();}catch{rec=null;micUI(false);say("Mikrofonen kunde inte startas om. Tryck på Tala igen.",true);}
+        },350);
+      };
       r.start();micUI(true);
       say("Mikrofonen är på. Talet kan skickas till webbläsarleverantörens servrar.");
     }catch{rec=null;micUI(false);say("Mikrofonen kunde inte startas. Försök igen.",true);}
@@ -3628,7 +3639,7 @@ function selectView(view) {
   }
   micUI(false);
   if(!Rec){mic.disabled=true;say("Tal till text stöds inte i den här webbläsaren. Prova Chrome.");}
-  mic.addEventListener("click",()=>{if(!rec)startMic();else if(!rec.dead){micUI(false);rec.stop();}});
+  mic.addEventListener("click",()=>{if(!rec)startMic();else if(!rec.dead&&!rec.stopping){const r=rec;r.stopping=true;micUI(false);try{r.stop();}catch{killMic();}setTimeout(()=>{if(rec===r)killMic();},1000);}});
   stopBtn.addEventListener("click",stopSpeech);
   messageInput.addEventListener("input",killMic);
   $("voiceNet").checked=prefs.netOk;
