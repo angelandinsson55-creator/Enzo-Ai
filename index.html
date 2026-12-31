@@ -669,6 +669,16 @@
       .cal-layout { grid-template-columns:minmax(0,1fr); }
       .cal-day { min-height:38px; }
     }
+  
+    .voice-buttons { display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
+    .voice-buttons .primary { width:auto; }
+    #voiceMic[aria-pressed="true"] { border-color:#ff6b7a; color:#ffd5da; background:#4a1420; animation:voicePulse 1.2s ease-in-out infinite; }
+    @keyframes voicePulse { 50% { box-shadow:0 0 0 6px #ff6b7a33; } }
+    html[data-enzo-motion=off] #voiceMic { animation:none !important; }
+    @media (prefers-reduced-motion:reduce) { #voiceMic { animation:none !important; } }
+    #voiceStatus[data-kind=error] { color:#f0a3a3; }
+    #voiceStatus:empty { display:none; }
+    .voice-read { margin-left:8px; }
   </style>
 </head>
 
@@ -778,6 +788,13 @@
           placeholder="Skriv ett meddelande till Enzo..."
         ></textarea>
 
+        <div id="voiceConsent" class="settings-warning" role="group" aria-label="Integritet för mikrofonen" hidden>
+          <p><strong>Innan mikrofonen används:</strong> webbläsarens taligenkänning kan skicka ditt tal till externa servrar. Enzo sparar ingen ljudinspelning, och texten skickas inte förrän du trycker på Skicka.</p>
+          <button type="button" class="secondary" id="voiceAccept">Jag godkänner, starta mikrofonen</button>
+          <button type="button" class="secondary" id="voiceDecline">Avbryt</button>
+        </div>
+        <p class="muted" id="voiceStatus" role="status" aria-live="polite"></p>
+
         <div class="composer-actions">
           <div>
             <label for="fileInput" class="muted">
@@ -792,7 +809,11 @@
             <button type="button" class="copy-button" id="removeAttachment" hidden>Ta bort bilaga</button>
           </div>
 
+          <div class="voice-buttons">
+          <button type="button" class="secondary" id="voiceStop" hidden>Stoppa uppläsning</button>
+          <button type="button" class="secondary" id="voiceMic" aria-pressed="false">🎤 Tala</button>
           <button class="primary" id="sendButton">Skicka</button>
+          </div>
         </div>
       </div>
     </section>
@@ -935,6 +956,29 @@
           <label for="prefTiming"><strong>Visa svarstid</strong><span class="muted">Visa första text och total tid när tidmätning finns. Ändrar inte hastigheten.</span></label>
           <input type="checkbox" id="prefTiming" checked>
         </div>
+      </div>
+      <div class="preferences-card">
+        <h2>Röst</h2>
+        <p class="muted">Röstvalen sparas direkt i den här webbläsaren. Knapparna nedanför gäller inte dem.</p>
+        <div class="preference-line">
+          <label for="voiceAuto"><strong>Läs upp svar automatiskt</strong><span class="muted">Avstängt från början.</span></label>
+          <input type="checkbox" id="voiceAuto">
+        </div>
+        <div class="preference-line">
+          <label for="voiceNet"><strong>Tillåt nätverksröster</strong><span class="muted">Jag godkänner att uppläst text kan skickas till externa servrar.</span></label>
+          <input type="checkbox" id="voiceNet">
+        </div>
+        <div class="preference-line">
+          <label for="voiceSelect"><strong>Röst</strong><span class="muted" id="voiceInfo"></span></label>
+          <select id="voiceSelect" style="max-width:100%;min-width:0"></select>
+        </div>
+        <div class="preference-line">
+          <label for="voiceRate"><strong>Talhastighet</strong><span class="muted" id="voiceRateValue">1×</span></label>
+          <input type="range" id="voiceRate" min="0.5" max="2" step="0.1" value="1">
+        </div>
+        <button type="button" class="secondary" id="voiceTest">Provlyssna</button>
+        <p class="muted" id="voiceSaved" role="status"></p>
+        <p class="muted">Integritet: Enzo sparar inga ljudinspelningar. Webbläsarens taligenkänning kan skicka ditt tal till externa servrar, och en nätverksröst kan skicka den upplästa texten dit.</p>
       </div>
       <div class="settings-actions">
         <button type="button" class="primary" id="prefSave" disabled>Spara inställningar</button>
@@ -1318,7 +1362,11 @@
       }
     }
 
-    function selectView(view) {
+    // Anropar röstskriptet utan att ett röstfel kan stoppa textchatten.
+const voiceHook=(name,...args)=>{try{window.enzoVoice?.[name](...args);}catch{}};
+
+function selectView(view) {
+  if (view !== "chat") voiceHook("stopAll");
       const isChat = view === "chat";
       chatPanel.style.display = isChat ? "block" : "none";
       personalityPanel.hidden = view !== "personality";
@@ -1945,6 +1993,7 @@
       renderChatList();updateChatLibraryControls();
     }
     function clearConversation(temporary=false){
+  voiceHook("stopAll");
       currentChat=null;chatTemporary=temporary;pendingTurn=null;localTurnCount=0;
       chatHistory=[];lastExportable="";
       setActiveProject(null);
@@ -2779,6 +2828,7 @@
     }
 
     function showLogin() {
+  voiceHook("stopAll");
       activeChatController?.abort();
       activeChatController = null;
       sessionStorage.removeItem("enzo_session");
@@ -2924,7 +2974,8 @@
     logoutButton.addEventListener("click", async () => {
       if(taskBusy&&!confirm("Ett uppdragsanrop pågår. Det kan slutföras på servern även om du loggar ut. Logga ut ändå?"))return;
       if((sending||pendingTurn||chatTemporary&&localTurnCount)&&!confirm("Pågående eller osparad text kan försvinna. Logga ut ändå?"))return;
-      activeChatController?.abort();
+      voiceHook("stopAll");
+  activeChatController?.abort();
       try {
         await apiRequest({ action: "logout" }, true);
       } catch {
@@ -3179,7 +3230,9 @@
         }
       }
 
-      messages.appendChild(wrapper);
+      if (sender !== "user" && !pending) voiceHook("decorate", wrapper);
+
+  messages.appendChild(wrapper);
       messages.scrollTop = messages.scrollHeight;
 
       return wrapper;
@@ -3292,7 +3345,8 @@
 
       const chatToken=getToken(), chatEpoch=fileEpoch;
       const chatActive=()=>chatToken===getToken() && chatEpoch===fileEpoch;
-      sending = true;
+      voiceHook("killMic");
+  sending = true;
       updateChatLibraryControls();
       const hadAttachment=!!(documentName||documentText);
       $("removeAttachment").disabled=true;
@@ -3362,7 +3416,8 @@
             " · Hela svaret: " + seconds(performance.now() - started);
           bubble.appendChild(timing);
         }
-        lastExportable = file ? file.content : (result.reply || "");
+        voiceHook("autoRead", bubble);
+    lastExportable = file ? file.content : (result.reply || "");
 
         documentText = "";
         documentName = "";
@@ -3423,8 +3478,156 @@
 
     checkSession();
   </script>
+<script>
+// Fas 7.6 – röstfunktioner. Separat skript: ett fel här stoppar inte textchatten.
+(() => {
+  const KEY="enzo_voice_v1", synth=window.speechSynthesis, Rec=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const canSpeak=!!(synth&&window.SpeechSynthesisUtterance);
+  const mic=$("voiceMic"), stopBtn=$("voiceStop"), note=$("voiceStatus");
+  let prefs={auto:false,voice:"",rate:1,netOk:false,micOk:false}, rec=null, pending=null, run=0, active=null, speaking=false;
+  try{const s=JSON.parse(localStorage.getItem(KEY)||"{}");
+    prefs={auto:s.auto===true,voice:typeof s.voice==="string"?s.voice:"",rate:s.rate>=0.5&&s.rate<=2?Number(s.rate):1,netOk:s.netOk===true,micOk:s.micOk===true};}catch{}
+  const say=(text,error=false)=>{note.textContent=text;note.dataset.kind=error?"error":"";};
+  const micUI=on=>{mic.setAttribute("aria-pressed",on);mic.textContent=on?"● Stoppa mikrofon":"🎤 Tala";};
+  const errors={"not-allowed":"Mikrofonen är blockerad. Tillåt mikrofonen via ikonen i adressfältet och försök igen.",
+    "service-not-allowed":"Webbläsaren tillåter inte taligenkänning här.","no-speech":"Inget tal hördes. Försök igen.",
+    "audio-capture":"Ingen mikrofon hittades. Kontrollera att den är ansluten.",
+    network:"Taligenkänningen nådde inte sin server. Kontrollera internet.",
+    "language-not-supported":"Svensk taligenkänning stöds inte i den här webbläsaren."};
+  function stopSpeech(){
+    run++;pending=null;speaking=false;stopBtn.hidden=true;
+    if(active){active.textContent="Läs upp";active=null;}
+    if(canSpeak)synth.cancel();
+  }
+  function killMic(){
+    if(!rec)return;
+    const r=rec;micUI(false);say("");
+    if(r.dead)return;
+    r.dead=true;r.onresult=r.onerror=null;
+    const done=()=>{if(rec!==r)return;rec=null;const next=pending;pending=null;next?.();};
+    r.onend=done;setTimeout(done,1000);
+    try{r.abort();}catch{done();}
+  }
+  function stopAll(){stopSpeech();killMic();$("voiceConsent").hidden=true;}
+  function startMic(){
+    if(!getToken()||rec)return;
+    if(!prefs.micOk){stopSpeech();$("voiceConsent").hidden=false;return;}
+    stopSpeech();
+    const before=messageInput.value.trim();
+    let failed=false;
+    try{
+      const r=new Rec();rec=r;
+      r.lang="sv-SE";r.interimResults=true;r.continuous=false;
+      r.onresult=e=>{
+        if(rec!==r)return;
+        const heard=Array.from(e.results,x=>x[0].transcript).join("").trim();
+        messageInput.value=[before,heard].filter(Boolean).join(" ");
+      };
+      r.onerror=e=>{if(e.error!=="aborted"){failed=true;say(errors[e.error]||"Taligenkänningen misslyckades. Du kan skriva som vanligt.",true);}};
+      r.onend=()=>{if(rec!==r)return;rec=null;micUI(false);if(!failed)say(messageInput.value.trim()===before?"":"Kontrollera texten och tryck på Skicka.");};
+      r.start();micUI(true);
+      say("Mikrofonen är på. Talet kan skickas till webbläsarleverantörens servrar.");
+    }catch{rec=null;micUI(false);say("Mikrofonen kunde inte startas. Försök igen.",true);}
+  }
+  function plainText(node){
+    const copy=node.cloneNode(true);
+    copy.querySelectorAll("pre,a,button").forEach(n=>n.remove());
+    copy.querySelectorAll("p,li,h2,h3,h4,h5,h6,tr,div,br").forEach(n=>n.after(". "));
+    copy.querySelectorAll("th,td").forEach(n=>n.after(", "));
+    return copy.textContent.replace(/https?:\/\/\S+/g,"").replace(/[*_#`~|>]+/g," ")
+      .replace(/([.!?:,])(\s*\.)+/g,"$1").replace(/\s+/g," ").trim();
+  }
+  const voices=()=>canSpeak?synth.getVoices():[];
+  const swedish=v=>/^sv/i.test(v.lang);
+  function chosenVoice(){
+    // Endast röster som webbläsaren anger som lokala, om nätverksröster inte har godkänts.
+    const all=voices().filter(v=>v.localService===true||prefs.netOk);
+    return all.find(v=>v.voiceURI===prefs.voice)||all.find(v=>swedish(v)&&v.localService===true)||all.find(swedish)||null;
+  }
+  function voiceProblem(){
+    if(!voices().length)return "Inga röster har laddats än. Försök igen om en stund.";
+    if(chosenVoice())return "";
+    return prefs.netOk?"Ingen svensk röst hittades. Välj en annan röst i Inställningar.":
+      "Ingen lokal svensk röst hittades, så inget lästes upp. Under Inställningar kan du godkänna nätverksröster.";
+  }
+  function speak(node,button){
+    stopSpeech();
+    // Utan uttryckligt vald röst skulle webbläsaren själv kunna välja en nätverksröst.
+    const problem=voiceProblem();
+    if(problem){say(problem,true);$("voiceSaved").textContent=problem;return;}
+    if(rec){killMic();pending=()=>speak(node,button);return;}
+    let rest=plainText(node);
+    if(!rest){say("Det finns ingen text att läsa upp i svaret.");return;}
+    const parts=[];
+    while(rest){
+      let cut=rest.length;
+      if(cut>180){
+        const s=rest.slice(0,180);
+        cut=Math.max(s.lastIndexOf(". "),s.lastIndexOf("? "),s.lastIndexOf("! "))+1;
+        if(cut<60)cut=s.lastIndexOf(" ")+1||180;
+      }
+      parts.push(rest.slice(0,cut).trim());rest=rest.slice(cut).trim();
+    }
+    const mine=++run, voice=chosenVoice();
+    speaking=true;stopBtn.hidden=false;active=button||null;
+    if(active)active.textContent="Stoppa uppläsning";
+    const next=i=>{
+      if(mine!==run)return;
+      if(i>=parts.length){stopSpeech();return;}
+      const u=new SpeechSynthesisUtterance(parts[i]);
+      u.voice=voice;
+      u.lang=voice.lang;u.rate=prefs.rate;
+      u.onend=()=>next(i+1);
+      u.onerror=()=>{if(mine===run){stopSpeech();say("Uppläsningen misslyckades. Prova en annan röst i Inställningar.",true);}};
+      try{synth.speak(u);}catch{u.onerror();}
+    };
+    next(0);
+  }
+  function decorate(bubble){
+    if(!canSpeak)return;
+    const b=document.createElement("button");
+    b.type="button";b.className="copy-button voice-read";b.textContent="Läs upp";
+    b.addEventListener("click",()=>active===b?stopSpeech():speak(bubble.children[1],b));
+    bubble.appendChild(b);
+  }
+  function autoRead(bubble){
+    if(prefs.auto&&!rec&&!document.hidden&&chatPanel.style.display!=="none")
+      speak(bubble.children[1],bubble.querySelector(".voice-read"));
+  }
+  function save(){
+    try{localStorage.setItem(KEY,JSON.stringify(prefs));$("voiceSaved").textContent="Sparat i den här webbläsaren.";}
+    catch{$("voiceSaved").textContent="Röstinställningen kunde inte sparas i webbläsaren.";}
+  }
+  function fillVoices(){
+    const select=$("voiceSelect"), list=voices().slice().sort((a,b)=>swedish(b)-swedish(a)||b.localService-a.localService||a.name.localeCompare(b.name));
+    select.replaceChildren(new Option("Automatisk (svenska)",""),
+      ...list.map(v=>new Option(`${v.name} (${v.lang}) – ${v.localService?"lokal":"nätverksröst"}`,v.voiceURI)));
+    list.forEach((v,i)=>{select.options[i+1].disabled=v.localService!==true&&!prefs.netOk;});
+    select.value=list.some(v=>v.voiceURI===prefs.voice)?prefs.voice:"";
+    if(canSpeak)$("voiceInfo").textContent=list.length&&!list.some(v=>swedish(v)&&v.localService===true)?"Ingen lokal svensk röst hittades på enheten.":"";
+  }
+  micUI(false);
+  if(!Rec){mic.disabled=true;say("Tal till text stöds inte i den här webbläsaren. Prova Chrome.");}
+  mic.addEventListener("click",()=>{if(!rec)startMic();else if(!rec.dead){micUI(false);rec.stop();}});
+  stopBtn.addEventListener("click",stopSpeech);
+  messageInput.addEventListener("input",killMic);
+  $("voiceNet").checked=prefs.netOk;
+  $("voiceNet").addEventListener("change",e=>{stopSpeech();prefs.netOk=e.target.checked;save();fillVoices();say("");});
+  $("voiceAccept").addEventListener("click",()=>{$("voiceConsent").hidden=true;prefs.micOk=true;save();startMic();});
+  $("voiceDecline").addEventListener("click",()=>{$("voiceConsent").hidden=true;});
+  $("voiceAuto").checked=prefs.auto;$("voiceRate").value=prefs.rate;
+  const showRate=()=>{$("voiceRateValue").textContent=String(prefs.rate).replace(".",",")+"×";};
+  showRate();fillVoices();
+  if(canSpeak){synth.addEventListener?.("voiceschanged",fillVoices);}
+  else{for(const id of ["voiceAuto","voiceNet","voiceSelect","voiceRate","voiceTest"])$(id).disabled=true;$("voiceInfo").textContent="Uppläsning stöds inte i den här webbläsaren.";}
+  $("voiceAuto").addEventListener("change",e=>{prefs.auto=e.target.checked;if(!prefs.auto)stopSpeech();save();});
+  $("voiceSelect").addEventListener("change",e=>{stopSpeech();prefs.voice=e.target.value;save();});
+  $("voiceRate").addEventListener("input",e=>{prefs.rate=Number(e.target.value);showRate();save();});
+  $("voiceTest").addEventListener("click",()=>{const p=document.createElement("p");p.textContent="Hej! Så här låter jag när jag läser upp svar.";speak(p);});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)stopAll();});
+  window.addEventListener("pagehide",stopAll);
+  window.enzoVoice={stopAll,killMic,decorate,autoRead};
+})();
+</script>
 </body>
 </html>
-
-
-
