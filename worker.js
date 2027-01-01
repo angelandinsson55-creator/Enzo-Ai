@@ -1247,11 +1247,21 @@ function prospectFollowup(message, searches, records, selectedProject, documentT
   return {query, fallback: "", site: "", news: false};
 }
 
-async function enrichRecords(records, env, started, budget, cache) {
+function explicitPageRequest(message) {
+  if (!/^(?:öppna|läs|hämta|besök|granska|undersök|analysera)\s/i.test(message)) return null;
+  if (SECRET.test(message) || SENSITIVE.test(message) || projectPrivate(message)) return null;
+  const urls = message.match(/https?:\/\/[^\s<>"`\])]+/gi) || [];
+  if (urls.length !== 1) return null;
+  const url = scrapeTarget(urls[0].replace(/[.,;]+$/, ""));
+  if (!url || url.search) return null;
+  return url;
+}
+
+async function enrichRecords(records, env, started, budget, cache, allowWebsitePages = false) {
   // Läs högst en träff per officiell domän, först i den balanserade ordningen.
   const seen = new Set();
   const candidates = records.filter(record => {
-    if (record.listing && !record.site) return false;
+    if (record.listing && !record.site && !allowWebsitePages) return false;
     if (!scrapeTarget(record.url) || seen.has(record.site || record.host)) return false;
     seen.add(record.site || record.host);
     return true;
@@ -3387,6 +3397,17 @@ async function handleChat(body, env, user, metrics, requestStarted) {
   }
   const budgetQuestion = /kreditbudget|firecrawl|sökkvot|sökgräns|(mina|dina|enzos) krediter|krediter .*kvar/i.test(message);
 
+  // Explicit offentlig URL: skicka endast adressen, aldrig projekt eller historik.
+  const directPage = !documentText && explicitPageRequest(message);
+  if (directPage) {
+    const budget = prepareResearchBudget(env, started);
+    const cache = await prepareResearchCache(env, forceRefresh);
+    const record = sourceRecord({url: directPage.href, title: directPage.hostname}, directPage.href);
+    const result = await scrapeRecord(record, env, started, budget, cache);
+    const status = `📄 ${result === "ok" ? 1 : 0} nya sidtexter hämtade. ${result === "cached" ? "Sparad sidtext återanvändes." : ""}\n💳 Reserverad kreditbudget: ${budget.reserved} krediter (uppskattning).`;
+    if (!record.page) return {reply: status + "\n\nIngen sidtext kunde hämtas. Orsak: " + (budgetWarning(budget.reason) || ({limit:"kvotgräns",time:"tidsgräns",blocked:"säkerhetskontroll",unavailable:"ingen användbar sidtext",credits:"krediter slut"}[result] || "hämtningsfel")) + ". Inga observationer verifierade."};
+    return {reply: status + "\n\nHämtad huvudtext (kan vara begränsad; inte en visuell granskning):\n\n" + record.page + "\n\nKälla: " + record.url + "\nHämtad: " + record.readAt};
+  }
   const history = cleanHistory(body.history);
   const earlier = history
     // Minneskommandon (kan vara känsliga) får aldrig nå planeraren eller sökningar
@@ -3473,7 +3494,8 @@ async function handleChat(body, env, user, metrics, requestStarted) {
   const attemptedQueries = outcomes.flatMap(outcome => outcome.queries);
   const foundSearches = outcomes.filter(outcome => outcome.records.length);
   const reusedQueries = outcomes.flatMap(outcome => outcome.reused);
-  const enriched = records.length ? await enrichRecords(records, env, started, budget, cache) : { count: 0, reused: 0 };
+  const websitePages = /hemsid|webbplats|webbsid/i.test(message) && /granska|undersök|analysera|förbättra|brister/i.test(message);
+  const enriched = records.length ? await enrichRecords(records, env, started, budget, cache, websitePages) : { count: 0, reused: 0 };
   const webResults = evidenceText(records);
   metrics.researchMs = Date.now() - researchStart;
 
