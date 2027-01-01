@@ -546,7 +546,9 @@ test("6.3.1: avancerat planerar och självgranskar utan extra intern tänkfas", 
   assert.match(t.ai[0].messages[0].content,/Du är Enzos planerare/);
   assert.equal(t.ai[1].chat_template_kwargs.enable_thinking,false);
   assert.equal(t.ai[1].max_tokens,3000);
-  assert.match(t.ai[2].messages.at(-1).content,/Granska utkastet kritiskt/);
+  assert.match(t.ai[2].messages[0].content,/Granska utkastet kritiskt/);
+  assert.match(t.ai[2].messages.at(-1).content,/Analysera fördelarna och nackdelarna med artificiell intelligens i skolan/);
+  assert.match(t.ai[2].messages.at(-1).content,/Internt utkast \(JSON-data\): "Balanserad analys"/);
 });
 test("6.3.1: uttryckligt tänk noga och automatiskt viktiga frågor behåller intern tänkfas", async () => {
   const t=await setup({answer:"Noggrann analys"});
@@ -565,7 +567,7 @@ test("6.3.1: timeout i svarsmotorn förklaras utan automatisk omkörning", async
   assert.equal(t.ai.length,2);
 });
 test("6.3.1: timeout under granskning lämnar utkast med tydlig varning, inte falskt godkänt", async () => {
-  const t=await setup({answer:"Utkast",aiFailure:input=>input.messages.at(-1).content.startsWith("Granska utkastet kritiskt")});
+  const t=await setup({answer:"Utkast",aiFailure:input=>input.messages[0].content.includes("Granska utkastet kritiskt")});
   const r=await t.send({message:"Avancerat: analysera ett ämne"});
   assert.match(r.reply,/Självgranskningen hann inte göras/);
   assert.match(r.reply,/Utkast/);
@@ -1591,6 +1593,3 @@ test("7.5: inställningspanelen kopplas till chatten utan serveranrop",()=>{
   const block=html.slice(html.indexOf("    const PREF_KEY="),html.indexOf("    function showChat("));
   assert.doesNotMatch(block,/apiRequest|fetch\(|sessionStorage|setToken\(/);
 });
-
-
-
